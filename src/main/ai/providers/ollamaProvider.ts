@@ -112,10 +112,6 @@ export class OllamaProvider implements LlmProvider {
         return
       }
 
-      const usage = response.usage_metadata
-      if (usage) {
-        req.onUsage?.({ tokensIn: usage.input_tokens ?? 0, tokensOut: usage.output_tokens ?? 0 })
-      }
 
       const toolCalls = (response.tool_calls ?? []) as {
         name: string

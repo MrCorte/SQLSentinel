@@ -28,31 +28,3 @@ export function neutralizeUntrusted(text: string, maxLen = 300): string {
     .trim()
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned
 }
-
-// --- Redazione dei segreti nelle domande salvate ---------------------------
-
-const SECRET_KV_RE =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|connection[_-]?string)\b(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;,]+)/gi
-// "la password è X", "pwd X", "password is X"
-const SECRET_PROSE_RE =
-  /\b(password|passwd|pwd|parola d'ordine)\b(\s+(?:is|è|e'|=|:|era|was))?\s+(?!\[REDACTED\])(\S{3,})/gi
-// Token lunghi (chiavi API, hash, base64): 32+ caratteri senza spazi
-const LONG_TOKEN_RE = /\b[A-Za-z0-9+/_-]{32,}={0,2}/g
-
-export const STORED_QUESTION_MAX = 300
-
-/**
- * Versione della domanda adatta a essere salvata e mostrata ad altri utenti:
- * segreti oscurati e lunghezza limitata. La domanda completa resta solo in
- * memoria per la durata della richiesta.
- */
-export function redactQuestion(question: string): string {
-  const r = question
-    .replace(SECRET_KV_RE, (_m, k: string, sep: string) => `${k}${sep}[REDACTED]`)
-    .replace(
-      SECRET_PROSE_RE,
-      (_m, k: string, verb: string | undefined) => `${k}${verb ?? ''} [REDACTED]`
-    )
-    .replace(LONG_TOKEN_RE, '[REDACTED]')
-  return r.length > STORED_QUESTION_MAX ? `${r.slice(0, STORED_QUESTION_MAX - 1)}…` : r
-}

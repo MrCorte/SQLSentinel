@@ -74,8 +74,7 @@ describe('OllamaProvider streaming', () => {
         usage_metadata: { input_tokens: 120, output_tokens: 7, total_tokens: 127 }
       })
     ])
-    const onUsage = vi.fn()
-    const { events, r } = req({ onUsage })
+    const { events, r } = req()
     const done = new OllamaProvider('m').stream(r)
 
     // Model is "still generating" (paused) but the first token is already out
@@ -89,7 +88,6 @@ describe('OllamaProvider streaming', () => {
       { type: 'token', text: 'world' },
       { type: 'done' }
     ])
-    expect(onUsage).toHaveBeenCalledWith({ tokensIn: 120, tokensOut: 7 })
   })
 
   it('aggregates streamed tool calls, runs them and continues the loop', async () => {

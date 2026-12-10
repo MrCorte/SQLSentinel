@@ -17,7 +17,10 @@ vi.mock('../../store/sqlserver/serverRepository', () => ({
 vi.mock('../../store/sqlserver/metricsRepository', () => ({
   findLastNBulk: vi.fn(async () => ({}))
 }))
-vi.mock('../../metricsWorker', () => ({ getAlerts: vi.fn(() => []), getHistoryAll: vi.fn(() => ({})) }))
+vi.mock('../../metricsWorker', () => ({
+  getAlerts: vi.fn(() => []),
+  getHistoryAll: vi.fn(() => ({}))
+}))
 vi.mock('../../store/sqlserver/knowledgeRepository', () => ({
   searchFts: vi.fn(async () => []),
   semanticSearch: vi.fn(async () => [
@@ -25,7 +28,9 @@ vi.mock('../../store/sqlserver/knowledgeRepository', () => ({
   ]),
   warmupEmbedder: vi.fn(async () => {})
 }))
-vi.mock('../../store/sqlserver/settingsRepository', () => ({ getRawSetting: vi.fn(async () => null) }))
+vi.mock('../../store/sqlserver/settingsRepository', () => ({
+  getRawSetting: vi.fn(async () => null)
+}))
 vi.mock('../actionTools', () => ({ buildServerActionTools: vi.fn(() => []) }))
 vi.mock('../telemetry/telemetryRetrieval', () => ({
   // match semplice per nome host, sufficiente per i test di scope
@@ -43,7 +48,6 @@ vi.mock('../telemetry/telemetryRetrieval', () => ({
   }))
 }))
 import { langGraphAsk, langGraphStream, abortActiveStream } from '../langGraphAgent'
-import { getRecentTraces } from '../ragTrace'
 import * as serverStore from '../../store/sqlserver/serverRepository'
 import * as metricsRepository from '../../store/sqlserver/metricsRepository'
 import { buildServerActionTools } from '../actionTools'
@@ -87,7 +91,9 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    const toolNames = events.filter((e) => e.type === 'tool_start').map((e) => (e as { type: 'tool_start'; name: string }).name)
+    const toolNames = events
+      .filter((e) => e.type === 'tool_start')
+      .map((e) => (e as { type: 'tool_start'; name: string }).name)
     expect(toolNames).toContain('get_server_metrics')
     expect(toolNames).toContain('get_recent_alerts')
     expect(toolNames).toContain('knowledge_retrieval')
@@ -103,45 +109,21 @@ describe('langGraphStream', () => {
     expect(systemPrompt).toContain('Mock Semantic')
   })
 
-  it('emits a trace id first and records a finished RAG trace', async () => {
-    const events: AiStreamEvent[] = []
-    await langGraphStream('blocking query', [], (e) => events.push(e))
-
-    expect(events[0]).toMatchObject({ type: 'trace' })
-    const traceId = (events[0] as { type: 'trace'; traceId: string }).traceId
-    const trace = getRecentTraces().find((t) => t.id === traceId)
-    expect(trace).toBeDefined()
-    expect(trace!.status).toBe('ok')
-    expect(trace!.kbHits).toBeGreaterThan(0)
-    expect(trace!.blocks.map((b) => b.tag)).toContain('KNOWLEDGE')
-    const spanNames = trace!.spans.map((s) => s.name)
-    expect(spanNames).toEqual(expect.arrayContaining(['knowledge_retrieval', 'past_examples', 'llm_generation']))
-    expect(spanNames.filter((n) => n === 'llm_generation')).toHaveLength(1)
-  })
-
-  it('marks the trace as error when the provider throws', async () => {
-    mockProviderStream.mockImplementation(async () => {
-      throw new Error('Provider down')
-    })
-    const events: AiStreamEvent[] = []
-    await langGraphStream('test', [], (e) => events.push(e))
-    const traceId = (events[0] as { type: 'trace'; traceId: string }).traceId
-    const trace = getRecentTraces().find((t) => t.id === traceId)
-    expect(trace?.status).toBe('error')
-    expect(trace?.error).toBe('Provider down')
-  })
-
   it('injects <<TELEMETRY_HISTORY>> for temporal questions and calls the telemetry tool', async () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('perché ieri era lento?', [], (e) => events.push(e))
 
-    const toolNames = events.filter((e) => e.type === 'tool_start').map((e) => (e as { name: string }).name)
+    const toolNames = events
+      .filter((e) => e.type === 'tool_start')
+      .map((e) => (e as { name: string }).name)
     expect(toolNames).toContain('telemetry_history')
     const systemPrompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
     expect(systemPrompt).toContain('<<TELEMETRY_HISTORY>>')
     expect(systemPrompt).toContain('blocking up to 6 sessions')
     // blocco temporale vicino alla fine: dopo SERVER_METRICS/RECENT_ALERTS se presenti
-    expect(systemPrompt.indexOf('<<TELEMETRY_HISTORY>>')).toBeGreaterThan(systemPrompt.indexOf('Context:'))
+    expect(systemPrompt.indexOf('<<TELEMETRY_HISTORY>>')).toBeGreaterThan(
+      systemPrompt.indexOf('Context:')
+    )
   })
 
   it('omits <<TELEMETRY_HISTORY>> when the retriever has nothing', async () => {
@@ -158,7 +140,12 @@ describe('langGraphStream', () => {
       activeSessions: Array.from({ length: blocked }, () => ({ blockingSessionId: 1 })),
       databases: [],
       topQueries: [
-        { queryText: 'SELECT heavy FROM t', executionCount: 5, totalElapsedTimeMs: 999, avgCpuTimeMs: 10 }
+        {
+          queryText: 'SELECT heavy FROM t',
+          executionCount: 5,
+          totalElapsedTimeMs: 999,
+          avgCpuTimeMs: 10
+        }
       ]
     })
 
@@ -230,7 +217,10 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    expect(events.find((e) => e.type === 'error')).toMatchObject({ type: 'error', message: 'Provider down' })
+    expect(events.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      message: 'Provider down'
+    })
   })
 
   it('stops emitting tokens once abortActiveStream() is called mid-stream', async () => {
@@ -245,7 +235,9 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    const tokens = events.filter((e) => e.type === 'token').map((e) => (e as { type: 'token'; text: string }).text)
+    const tokens = events
+      .filter((e) => e.type === 'token')
+      .map((e) => (e as { type: 'token'; text: string }).text)
     // 'before' may or may not arrive depending on tool ordering; 'after' must not.
     expect(tokens).not.toContain('after')
   })

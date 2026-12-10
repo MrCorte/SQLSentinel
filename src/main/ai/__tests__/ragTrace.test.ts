@@ -98,6 +98,13 @@ describe('RagTraceRecorder', () => {
     expect(trace.responseChars).toBe(42)
   })
 
+  it('stores a redacted, truncated question — never secrets', () => {
+    const t = startTrace({ question: 'why does login with pwd Hunter22 fail on PROD01?', historyLength: 0 })
+    const trace = t.finish('ok')!
+    expect(trace.question).not.toContain('Hunter22')
+    expect(trace.question).toContain('[REDACTED]')
+  })
+
   it('records failed spans and re-throws', async () => {
     const t = startTrace({ question: 'q', historyLength: 0 })
     await expect(

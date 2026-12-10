@@ -1,4 +1,5 @@
 import type { ServerMetrics } from '../../collectors/types'
+import { neutralizeUntrusted as u } from '../promptSafety'
 
 // ---------------------------------------------------------------------------
 // Telemetry digest — il "documento" del RAG sull'observability.
@@ -74,7 +75,7 @@ export interface DigestFeatures {
   diskMinVolume: string | null
   offlineDbs: string[]
   restartDetected: boolean
-  topQuery: { text: string; avgCpuMs: number; executions: number } | null
+  topQuery: { avgCpuMs: number; executions: number } | null
   alertCount: number
   criticalAlerts: number
   incidentCount: number
@@ -192,13 +193,7 @@ export function extractFeatures(
     diskMinVolume,
     offlineDbs: Array.from(offline),
     restartDetected,
-    topQuery: q
-      ? {
-          text: q.queryText.replace(/\s+/g, ' ').trim().slice(0, 120),
-          avgCpuMs: Math.round(q.avgCpuTimeMs),
-          executions: q.executionCount
-        }
-      : null,
+    topQuery: q ? { avgCpuMs: Math.round(q.avgCpuTimeMs), executions: q.executionCount } : null,
     alertCount: alerts.length,
     criticalAlerts: alerts.filter((a) => a.severity === 'critical').length,
     incidentCount: incidents.length
@@ -301,6 +296,9 @@ export function renderDigestText(
   alerts: DigestAlert[],
   incidents: DigestIncident[]
 ): string {
+  // Ogni campo testuale che arriva dai server monitorati (nomi, messaggi, root
+  // cause) passa da u(): il digest finisce nel system prompt per 90 giorni e
+  // non deve poter contenere marker <<...>> o testo multi-riga.
   const parts: string[] = []
   const usualCpu =
     baseline && baseline.samples >= 3 && baseline.cpuAvgMedian != null
@@ -316,37 +314,46 @@ export function renderDigestText(
     )
   }
   if (f.topWaits.length > 0) {
-    parts.push(`top waits: ${f.topWaits.map((w) => `${w.waitType} ${w.pct}%`).join(', ')}`)
+    parts.push(`top waits: ${f.topWaits.map((w) => `${u(w.waitType, 60)} ${w.pct}%`).join(', ')}`)
   }
   if (f.diskMinFreePct != null && f.diskMinFreePct < 20) {
     parts.push(
-      `disk ${f.diskMinVolume ?? ''} ${Math.round(f.diskMinFreePct)}% free`.replace('  ', ' ')
+      `disk ${u(f.diskMinVolume ?? '', 60)} ${Math.round(f.diskMinFreePct)}% free`.replace(
+        '  ',
+        ' '
+      )
     )
   }
-  if (f.offlineDbs.length > 0) parts.push(`NOT ONLINE: ${f.offlineDbs.slice(0, 5).join(', ')}`)
-  if (f.restartDetected) parts.push('instance RESTART detected')
-  if (f.topQuery && (flags.includes('cpu_spike') || flags.length === 0)) {
+  if (f.offlineDbs.length > 0) {
     parts.push(
-      `top query (avg cpu ${f.topQuery.avgCpuMs}ms × ${f.topQuery.executions}): ${f.topQuery.text}`
+      `NOT ONLINE: ${f.offlineDbs
+        .slice(0, 5)
+        .map((d) => u(d, 80))
+        .join(', ')}`
     )
+  }
+  if (f.restartDetected) parts.push('instance RESTART detected')
+  // Solo le statistiche della top query, MAI il testo: chiunque abbia un login
+  // sul server può far diventare "top query" un testo arbitrario (anche un
+  // finto blocco di prompt dentro un commento T-SQL).
+  if (f.topQuery && (flags.includes('cpu_spike') || flags.length === 0)) {
+    parts.push(`top query: avg cpu ${f.topQuery.avgCpuMs}ms × ${f.topQuery.executions} executions`)
   }
   if (alerts.length > 0) {
     const shown = alerts
       .slice()
       .sort((a, b) => (a.severity === 'critical' ? -1 : 0) - (b.severity === 'critical' ? -1 : 0))
       .slice(0, 2)
-      .map((a) => `[${a.severity}] ${a.category}: ${a.message.slice(0, 120)}`)
+      .map((a) => `[${u(a.severity, 20)}] ${u(a.category, 40)}: ${u(a.message, 120)}`)
     parts.push(`alerts (${alerts.length}): ${shown.join(' | ')}`)
   }
   for (const inc of incidents.slice(0, 2)) {
-    const rc = inc.rootCause
-      ? ` — root cause: ${inc.rootCause.replace(/\s+/g, ' ').slice(0, 200)}`
-      : ''
-    const sm = inc.summary ? ` ${inc.summary.replace(/\s+/g, ' ').slice(0, 160)}` : ''
-    parts.push(`incident [${inc.severity}] ${inc.category}:${sm}${rc}`)
+    const rc = inc.rootCause ? ` — root cause: ${u(inc.rootCause, 200)}` : ''
+    const sm = inc.summary ? ` ${u(inc.summary, 160)}` : ''
+    parts.push(`incident [${u(inc.severity, 20)}] ${u(inc.category, 40)}:${sm}${rc}`)
   }
   const flagStr = flags.length > 0 ? ` ⚠ ANOMALIES: ${flags.join(', ')}` : ''
-  return `[${fmtLocal(bucketStart)}–${pad(bucketEnd.getHours())}:${pad(bucketEnd.getMinutes())}] ${serverLabel} (${f.snapshotCount} samples) — ${parts.join(' · ')}${flagStr}`
+  return `[${fmtLocal(bucketStart)}–${pad(bucketEnd.getHours())}:${pad(bucketEnd.getMinutes())}] ${u(serverLabel, 120)} (${f.snapshotCount} samples) — ${parts.join(' · ')}${flagStr}`
 }
 
 export function buildDigest(input: {

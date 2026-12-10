@@ -25,6 +25,11 @@ const MAX_BUCKETS_PER_RUN = 120
 const PAUSE_BETWEEN_BUCKETS_MS = 25
 
 let _timer: ReturnType<typeof setInterval> | null = null
+let _initialTimer: ReturnType<typeof setTimeout> | null = null
+// Messo a true da stopDigestJob: blocca i giri futuri E interrompe quello in
+// corso al prossimo bucket, così niente scritture dopo la chiusura del pool di
+// storage (shutdown o riconfigurazione dello storage).
+let _stopped = false
 let _running: Promise<number> | null = null
 let _lastPurge = 0
 
@@ -43,6 +48,7 @@ export function serverLabel(s: {
 
 /** Costruisce i digest mancanti per le ore complete. Ritorna quanti ne ha creati. */
 export async function runDigestJobOnce(now: Date = new Date()): Promise<number> {
+  if (_stopped) return 0
   if (_running) return _running
   _running = doRun(now).finally(() => {
     _running = null
@@ -58,7 +64,7 @@ async function doRun(now: Date): Promise<number> {
   let embedFailures = 0
 
   for (const srv of serverStore.getAllStripped()) {
-    if (built >= MAX_BUCKETS_PER_RUN) break
+    if (_stopped || built >= MAX_BUCKETS_PER_RUN) break
     let pending
     try {
       pending = await findPendingBuckets(srv.id, from, to)
@@ -67,7 +73,7 @@ async function doRun(now: Date): Promise<number> {
       continue
     }
     for (const b of pending) {
-      if (built >= MAX_BUCKETS_PER_RUN) break
+      if (_stopped || built >= MAX_BUCKETS_PER_RUN) break
       const start = b.bucketStart
       const end = new Date(start.getTime() + HOUR)
       try {
@@ -121,7 +127,7 @@ async function doRun(now: Date): Promise<number> {
       `built ${built} telemetry digest(s)${embedFailures ? ' (embedder unavailable for some)' : ''}`
     )
 
-  if (now.getTime() - _lastPurge > 24 * HOUR) {
+  if (!_stopped && now.getTime() - _lastPurge > 24 * HOUR) {
     _lastPurge = now.getTime()
     purgeOldDigests()
       .then((n) => n > 0 && log.info(`purged ${n} digest(s) past retention`))
@@ -131,9 +137,11 @@ async function doRun(now: Date): Promise<number> {
 }
 
 export function startDigestJob(): void {
-  if (_timer) return
+  if (_timer || _initialTimer) return
+  _stopped = false
   // Primo giro poco dopo il boot (lascia finire migrazioni e warm-up), poi periodico.
-  setTimeout(() => {
+  _initialTimer = setTimeout(() => {
+    _initialTimer = null
     runDigestJobOnce().catch((err) => log.warn('initial run failed:', safeError(err)))
   }, 30_000)
   _timer = setInterval(() => {
@@ -141,7 +149,16 @@ export function startDigestJob(): void {
   }, RUN_EVERY_MS)
 }
 
-export function stopDigestJob(): void {
+/**
+ * Ferma il job: annulla il primo giro programmato, l'intervallo e — tramite
+ * _stopped — interrompe un giro in corso al bucket successivo. Restituisce la
+ * promise del giro in corso (se c'è) per chi vuole attenderne la fine.
+ */
+export function stopDigestJob(): Promise<number> | null {
+  _stopped = true
+  if (_initialTimer) clearTimeout(_initialTimer)
+  _initialTimer = null
   if (_timer) clearInterval(_timer)
   _timer = null
+  return _running
 }

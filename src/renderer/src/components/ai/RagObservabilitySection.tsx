@@ -271,6 +271,8 @@ export function RagObservabilitySection(): React.JSX.Element {
   const [traces, setTraces] = useState<RagTrace[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
+  // Le trace contengono le domande di tutti gli utenti: il main le serve solo agli admin
+  const [forbidden, setForbidden] = useState(false)
 
   const refresh = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -279,6 +281,10 @@ export function RagObservabilitySection(): React.JSX.Element {
         window.sqlSentinel.aiRagStats({ sinceHours: hours }),
         window.sqlSentinel.aiRagListTraces({ sinceHours: hours, limit: 50 })
       ])
+      if ((!s.ok && /FORBIDDEN/.test(s.error)) || (!t.ok && /FORBIDDEN/.test(t.error))) {
+        setForbidden(true)
+        return
+      }
       if (s.ok) setStats(s.data)
       else notify.error(s.error, 'Failed to load RAG stats')
       if (t.ok) setTraces(t.data)
@@ -323,7 +329,11 @@ export function RagObservabilitySection(): React.JSX.Element {
           </Tooltip>
         </Box>
 
-        {stats == null ? (
+        {forbidden ? (
+          <Typography sx={{ fontSize: 12, color: tokens.color.textMuted, fontStyle: 'italic' }}>
+            Only administrators can view RAG traces (they include other users&apos; questions).
+          </Typography>
+        ) : stats == null ? (
           <CircularProgress size={20} />
         ) : stats.totalTraces === 0 ? (
           <Typography sx={{ fontSize: 12, color: tokens.color.textMuted, fontStyle: 'italic' }}>
@@ -496,7 +506,7 @@ export function RagObservabilitySection(): React.JSX.Element {
         )}
 
         {/* Recent traces */}
-        {traces && traces.length > 0 && (
+        {!forbidden && traces && traces.length > 0 && (
           <Box>
             <Typography sx={{ fontSize: 12, fontWeight: 600, mb: 0.5 }}>Recent traces</Typography>
             <Table size="small">

@@ -2,6 +2,7 @@ import type { AiStreamEvent } from '../ipc/types'
 import * as serverStore from '../store/sqlserver/serverRepository'
 import type { StoredServer } from '../store/sqlserver/serverRepository'
 import { loadLatestSnapshots, type LatestSnapshots } from './liveSnapshot'
+import { neutralizeUntrusted } from './promptSafety'
 import { getAlerts } from '../metricsWorker'
 import { searchFts, semanticSearch, warmupEmbedder } from '../store/sqlserver/knowledgeRepository'
 import { findSimilar as findSimilarFeedback } from './feedbackIndex'
@@ -86,6 +87,25 @@ interface RequestScope {
   latest: Promise<LatestSnapshots>
 }
 
+const ACTION_TARGET_MISMATCH_PROMPT = `
+Remediation tools are NOT available in this answer: the question is about a server other than the one selected in the app, and fixes can only run on the selected server. Do not propose fixes; if a fix is needed, tell the user to select that server first and ask again.`
+
+/**
+ * True when the question names one or more servers and none of them is the
+ * selected one. Used to keep approval-gated fix tools (bound to the selected
+ * server) away from a diagnosis built on another server's data.
+ */
+export function questionTargetsOtherServers(question: string, targetServerId: string): boolean {
+  let all: StoredServer[]
+  try {
+    all = serverStore.getAllStripped()
+  } catch {
+    return false
+  }
+  const mentioned = matchServers(question, all)
+  return mentioned.length > 0 && !mentioned.some((s) => s.id === targetServerId)
+}
+
 function buildRequestScope(question: string, targetServerId?: string): RequestScope {
   const all = serverStore.getAllStripped()
   const mentioned = matchServers(question, all)
@@ -118,7 +138,10 @@ async function getServerMetricsImpl(scope: RequestScope): Promise<string> {
       memUsedMb: snap?.instanceInfo.memoryUsedMb ?? null,
       memTargetMb: snap?.instanceInfo.memoryTargetMb ?? null,
       blockingSessions: snap?.activeSessions.filter((se) => se.blockingSessionId > 0).length ?? 0,
-      offlineDbs: snap?.databases.filter((d) => d.stateDesc !== 'ONLINE').map((d) => d.name) ?? []
+      offlineDbs:
+        snap?.databases
+          .filter((d) => d.stateDesc !== 'ONLINE')
+          .map((d) => neutralizeUntrusted(d.name, 80)) ?? []
     }
   })
   if (scope.scoped.length > 0 || rows.length <= FLEET_LIST_ALL_MAX) return JSON.stringify(rows)
@@ -153,7 +176,7 @@ async function getRecentAlertsImpl(scope: RequestScope): Promise<string> {
       server: a.serverId,
       category: a.category,
       severity: a.severity,
-      message: a.message,
+      message: neutralizeUntrusted(a.message, 300),
       at: new Date(a.detectedAt).toISOString()
     }))
   return JSON.stringify(alerts)
@@ -176,7 +199,8 @@ async function getSlowQueriesImpl(scope: RequestScope, question: string): Promis
   const queries = target.flatMap((s) =>
     (byId.get(s.id)?.topQueries ?? []).map((q) => ({
       server: serverLabelOf(s),
-      queryText: q.queryText.slice(0, 150),
+      // Il testo delle query è controllato da chiunque abbia un login sul server
+      queryText: neutralizeUntrusted(q.queryText, 150),
       executionCount: q.executionCount,
       totalElapsedTimeMs: q.totalElapsedTimeMs,
       avgCpuTimeMs: q.avgCpuTimeMs
@@ -189,7 +213,9 @@ async function getSlowQueriesImpl(scope: RequestScope, question: string): Promis
 async function getServerNotesImpl(scope: RequestScope): Promise<string> {
   const target = scope.scoped.length > 0 ? scope.scoped : scope.all
   return JSON.stringify(
-    target.filter((s) => s.notes).map((s) => ({ host: s.host ?? s.ip, notes: s.notes }))
+    target
+      .filter((s) => s.notes)
+      .map((s) => ({ host: s.host ?? s.ip, notes: neutralizeUntrusted(s.notes ?? '', 500) }))
   )
 }
 
@@ -601,8 +627,15 @@ export async function langGraphStream(
 ): Promise<void> {
   // Remediation fix tools are offered only when the master kill switch is on
   // AND a target server is selected (so an approved fix has a server to run on).
-  const actionsEnabled =
+  // The fix tools are always bound to the SELECTED server, while the context is
+  // scoped to the servers named in the question. If the question names other
+  // servers but not the selected one, the diagnosis would come from server B and
+  // the fix would run on server A — so fix tools are withheld for that turn.
+  const actionsRequested =
     !!options?.targetServerId && (await getRawSetting('ai_agent_actions_enabled')) !== 'false'
+  const actionsTargetMismatch =
+    actionsRequested && questionTargetsOtherServers(question, options!.targetServerId!)
+  const actionsEnabled = actionsRequested && !actionsTargetMismatch
 
   // RAG observability: one trace per request. The id goes to the renderer
   // first so a later 👍/👎 can be attached to this exact retrieval + generation.
@@ -872,7 +905,9 @@ export async function langGraphStream(
         : []
     const toolDefs: ToolDefinition[] = actionTools.map(toolDefinitionFromDynamicTool)
     const actionToolMap = new Map(actionTools.map((t) => [t.name, t]))
-    const systemPrompt = `${SYSTEM_PROMPT}${actionsEnabled ? ACTION_MODE_PROMPT : ''}\n\nContext:\n${guardedContext}`
+    const systemPrompt = `${SYSTEM_PROMPT}${actionsEnabled ? ACTION_MODE_PROMPT : ''}${
+      actionsTargetMismatch ? ACTION_TARGET_MISMATCH_PROMPT : ''
+    }\n\nContext:\n${guardedContext}`
 
     const genStart = trace.elapsed()
     let genOk = true

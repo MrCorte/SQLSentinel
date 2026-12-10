@@ -10,6 +10,8 @@ import {
 import { getQueryEmbedding, unpackEmbedding, cosineSimilarity } from '../embedder'
 import { computeBaseline, fmtLocal, type TelemetryDigest } from './digest'
 import { parseTimeRange, asksForHistory, type TimeRange } from './timeRange'
+import { neutralizeUntrusted } from '../promptSafety'
+import { safeError } from '../../utils/safeLog'
 
 const log = createLogger('telemetryRag')
 
@@ -74,7 +76,7 @@ async function ensureIndex(): Promise<void> {
       _indexLoaded = true
       log.info(`loaded ${_index.length} anomalous digest(s) into precedent index`)
     } catch (err) {
-      log.warn('precedent index load failed:', err instanceof Error ? err.message : String(err))
+      log.warn('precedent index load failed:', safeError(err))
     } finally {
       _indexLoading = null
     }
@@ -123,7 +125,12 @@ export function matchServers(question: string, servers: StoredServer[]): StoredS
 }
 
 function label(s: StoredServer): string {
-  return `${s.host}:${s.port}${s.machineName && s.machineName.toLowerCase() !== s.host.toLowerCase() ? ` (${s.machineName})` : ''}`
+  // machineName viene da @@SERVERNAME del server monitorato: non fidato
+  const machine =
+    s.machineName && s.machineName.toLowerCase() !== s.host.toLowerCase()
+      ? ` (${neutralizeUntrusted(s.machineName, 60)})`
+      : ''
+  return `${neutralizeUntrusted(s.host, 120)}:${s.port}${machine}`
 }
 
 function tzLabel(now: Date): string {
@@ -206,7 +213,12 @@ export async function retrieveTelemetry(
           `Usual behaviour of ${label(scope[0])} (previous 7 days, ${b.samples} hourly digests): ` +
           `CPU avg ~${b.cpuAvgMedian != null ? Math.round(b.cpuAvgMedian) : 'n/a'}%` +
           `${b.sameHourOfDay ? ' at this hour of day' : ''}, blocking max ~${b.blockingMaxMedian ?? 0} sessions` +
-          (b.usualWaits.length ? `, usual top waits: ${b.usualWaits.slice(0, 4).join(', ')}` : '')
+          (b.usualWaits.length
+            ? `, usual top waits: ${b.usualWaits
+                .slice(0, 4)
+                .map((w) => neutralizeUntrusted(w, 60))
+                .join(', ')}`
+            : '')
       }
     } catch {
       /* best-effort */
@@ -270,12 +282,16 @@ export async function retrieveTelemetry(
   const lines: string[] = [header]
   if (selected.length > 0) {
     lines.push('Hourly digests:')
-    for (const d of selected) lines.push(`- ${d.text}`)
+    // Neutralizzato anche qui (difesa in profondità): copre digest salvati
+    // prima del sanitizing in fase di build.
+    for (const d of selected) lines.push(`- ${neutralizeUntrusted(d.text, 700)}`)
   }
   if (baselineLine) lines.push(baselineLine)
   if (precedents.length > 0) {
     lines.push('Similar past episodes (precedents, outside the window):')
-    for (const p of precedents) lines.push(`- (similarity ${p.score.toFixed(2)}) ${p.text}`)
+    for (const p of precedents) {
+      lines.push(`- (similarity ${p.score.toFixed(2)}) ${neutralizeUntrusted(p.text, 700)}`)
+    }
   }
 
   let block = ''

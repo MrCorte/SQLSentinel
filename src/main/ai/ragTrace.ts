@@ -1,5 +1,6 @@
 import { createLogger } from '../utils/logger'
 import { safeError } from '../utils/safeLog'
+import { redactQuestion } from './promptSafety'
 import type {
   RagTrace,
   RagTraceStatus,
@@ -214,7 +215,9 @@ export class RagTraceRecorder {
     const trace: RagTrace = {
       id: this.id,
       createdAt: this.createdAt,
-      question: this.init.question.slice(0, 2000),
+      // Persistita e visibile ad altri utenti: segreti oscurati, max 300 char.
+      // La domanda integrale non lascia mai la richiesta in corso.
+      question: redactQuestion(this.init.question),
       targetServerId: this.init.targetServerId ?? null,
       historyLength: this.init.historyLength,
       provider: this.provider,

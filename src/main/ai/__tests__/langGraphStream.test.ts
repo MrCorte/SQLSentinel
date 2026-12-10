@@ -25,6 +25,8 @@ vi.mock('../../store/sqlserver/knowledgeRepository', () => ({
   ]),
   warmupEmbedder: vi.fn(async () => {})
 }))
+vi.mock('../../store/sqlserver/settingsRepository', () => ({ getRawSetting: vi.fn(async () => null) }))
+vi.mock('../actionTools', () => ({ buildServerActionTools: vi.fn(() => []) }))
 vi.mock('../telemetry/telemetryRetrieval', () => ({
   // match semplice per nome host, sufficiente per i test di scope
   matchServers: (q: string, servers: { host: string }[]) =>
@@ -44,6 +46,7 @@ import { langGraphAsk, langGraphStream, abortActiveStream } from '../langGraphAg
 import { getRecentTraces } from '../ragTrace'
 import * as serverStore from '../../store/sqlserver/serverRepository'
 import * as metricsRepository from '../../store/sqlserver/metricsRepository'
+import { buildServerActionTools } from '../actionTools'
 import type { AiStreamEvent } from '../../ipc/types'
 
 beforeEach(() => {
@@ -187,6 +190,26 @@ describe('langGraphStream', () => {
       await langGraphStream('show blocking sessions', [], () => {})
       const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
       expect(prompt).not.toContain('<<SLOW_QUERIES>>')
+    })
+
+    it('withholds fix tools when the question names a server other than the selected one', async () => {
+      await langGraphStream('perché srv2 è lento?', [], () => {}, { targetServerId: 'id-1' })
+      expect(buildServerActionTools).not.toHaveBeenCalled()
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).toContain('Remediation tools are NOT available')
+      expect(mockProviderStream.mock.calls[0][0].tools).toEqual([])
+    })
+
+    it('keeps fix tools when the question is about the selected server', async () => {
+      await langGraphStream('perché srv2 è lento?', [], () => {}, { targetServerId: 'id-2' })
+      expect(buildServerActionTools).toHaveBeenCalledWith('id-2', expect.any(Function))
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).not.toContain('Remediation tools are NOT available')
+    })
+
+    it('keeps fix tools when the question names no server', async () => {
+      await langGraphStream('show blocking sessions', [], () => {}, { targetServerId: 'id-1' })
+      expect(buildServerActionTools).toHaveBeenCalledWith('id-1', expect.any(Function))
     })
 
     it('includes SLOW_QUERIES for performance questions, scoped to the named server', async () => {

@@ -37,7 +37,7 @@ export async function getSettings(): Promise<AppSettings> {
   const map = Object.fromEntries(result.recordset.map((r) => [r.key, r.value]))
   const rawTheme = map['theme_mode']
   return {
-    retentionMinutes: safeInt(map['retentionMinutes'], 60, 1),
+    retentionMinutes: safeInt(map['retentionMinutes'], 1440, 1),
     backgroundEnabled:
       map['background_enabled'] != null ? map['background_enabled'] === 'true' : true,
     backgroundMode: map['background_mode'] === 'full' ? 'full' : 'light',

@@ -292,8 +292,7 @@ async function loadHistoryFromDb(servers: CollectMetricsRequest[]): Promise<void
     void (async () => {
       try {
         const retentionMinutes = (await getSettings()).retentionMinutes
-        const retentionDays = retentionMinutes / (60 * 24)
-        await metricsRepository.cleanup(retentionDays)
+        await metricsRepository.cleanup(retentionMinutes)
       } catch (err) {
         log.warn('[worker] retention cleanup:', err)
       }

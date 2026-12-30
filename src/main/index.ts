@@ -293,19 +293,19 @@ app.whenReady().then(async () => {
   }
 
   // Purge snapshots older than the configured retention: once at boot, then every 24 h.
-  const retentionDays = async (): Promise<number> => {
+  const retentionMinutes = async (): Promise<number> => {
     try {
       const s = await getSettings()
-      return s.retentionMinutes / (60 * 24)
+      return s.retentionMinutes
     } catch {
-      return 1
+      return 1440
     }
   }
   const deferredPurge = (): void => {
     setImmediate(async () => {
-      const days = await retentionDays()
+      const minutes = await retentionMinutes()
       try {
-        await purgeOldSnapshots(days)
+        await purgeOldSnapshots(minutes)
       } catch (err) {
         log.warn('[main] purgeOldSnapshots:', err)
       }

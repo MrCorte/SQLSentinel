@@ -25,7 +25,7 @@ export interface WorkerContextValue {
 export const WorkerContext = createContext<WorkerContextValue>({
   intervalSeconds: 0,
   connection: null,
-  retentionMinutes: 60,
+  retentionMinutes: 1440,
   setIntervalSeconds: () => {},
   setConnection: () => {},
   pushSnapshot: () => {},

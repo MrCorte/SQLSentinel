@@ -161,18 +161,18 @@ const PURGE_BATCH_SIZE = 5000
 const PURGE_BATCH_PAUSE_MS = 50
 const PURGE_MAX_BATCHES = 200 // safety cap = up to 1M rows per cleanup run
 
-export async function cleanup(retentionDays: number): Promise<void> {
-  if (retentionDays <= 0) return
+export async function cleanup(retentionMinutes: number): Promise<void> {
+  if (retentionMinutes <= 0) return
   const pool = getPool()
   let batches = 0
   while (batches < PURGE_MAX_BATCHES) {
     const r = await pool
       .request()
-      .input('days', sql.Int, retentionDays)
+      .input('minutes', sql.Int, retentionMinutes)
       .input('batch', sql.Int, PURGE_BATCH_SIZE)
       .query<{ rows: number }>(
         `DELETE TOP (@batch) FROM dbo.metrics_snapshots
-         WHERE collected_at < DATEADD(DAY, -@days, GETUTCDATE());
+         WHERE collected_at < DATEADD(MINUTE, -@minutes, GETUTCDATE());
          SELECT @@ROWCOUNT AS rows;`
       )
     const rows = r.recordset?.[0]?.rows ?? 0

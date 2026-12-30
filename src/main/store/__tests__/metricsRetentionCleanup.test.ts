@@ -6,6 +6,8 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { TYPES } from 'tedious'
 import * as sql from 'mssql'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const db = vi.hoisted(() => ({
   settings: [] as Array<{ key: string; value: string }>,
@@ -82,6 +84,13 @@ afterEach(() => __resetForTests())
 describe('pulizia dello storico metriche avviata dal worker', () => {
   it('nessuna impostazione salvata: conserva 1440 minuti di default', async () => {
     expect(await retentionAfterWorkerStart()).toBe(1440)
+  })
+
+  it('storage Docker nuovo: il valore iniziale dello script conserva 1440 minuti', async () => {
+    const script = readFileSync(resolve(process.cwd(), 'docker/init/sentinel.sql'), 'utf8')
+    const seeded = /N'retentionMinutes',\s*N'([^']*)'/.exec(script)?.[1]
+    expect(seeded).toBeDefined()
+    expect(await retentionAfterWorkerStart(seeded)).toBe(1440)
   })
 
   it.each(['testo', '0', '-60'])('valore salvato non valido (%s): 1440 minuti', async (stored) => {

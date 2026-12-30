@@ -64,47 +64,123 @@ function toNum(raw: string): number | null {
   return NUM_WORDS[raw.toLowerCase()] ?? null
 }
 
+// Gli altri periodi riconosciuti: servono anche a capire quale è citato per primo.
+const HOURS_AGO =
+  /\b(\d+|un|una|due|tre|quattro|cinque|sei|one|two|three|four|five|six|an|a)\s+(ore|ora|hours?)\s+(fa|ago)\b/
+const LAST_HOURS =
+  /\b(?:ultim[ei]|last|past)\s+(\d+|due|tre|quattro|cinque|sei|dodici|ventiquattro|two|three|four|five|six|twelve)\s+(?:ore|hours?)\b/
+const LAST_HOUR = /\b(ultima ora|last hour|past hour)\b/
+const LAST_DAYS =
+  /\b(?:ultimi|last|past)\s+(\d+|due|tre|quattro|cinque|sei|two|three|four|five|six)\s+(?:giorni|days?)\b/
+const LAST_WEEK =
+  /\b(settimana scorsa|ultima settimana|ultimi sette giorni|last week|past week|this week|questa settimana)\b/
+const NIGHT =
+  /\b(stanotte|questa notte|ieri notte|ieri sera|stasera|last night|tonight|overnight|nella notte|durante la notte)\b/
+const MORNING = /\b(stamattina|questa mattina|stamani|this morning|in mattinata)\b/
+const AFTERNOON =
+  /\b(oggi pomeriggio|questo pomeriggio|nel pomeriggio|this afternoon|in the afternoon)\b/
+const YESTERDAY = /\b(ieri|yesterday)\b/
+const TODAY = /\b(oggi|today|da stamattina|since this morning)\b/
+const OTHER_PERIODS = [
+  HOURS_AGO,
+  LAST_HOURS,
+  LAST_HOUR,
+  LAST_DAYS,
+  LAST_WEEK,
+  NIGHT,
+  MORNING,
+  AFTERNOON,
+  YESTERDAY,
+  TODAY
+]
+
+// "3 giorni fa", "a day ago"
+const DAYS_AGO =
+  /\b(\d+|un|uno|una|due|tre|quattro|cinque|sei|one|two|three|four|five|six|an|a)\s+(?:giorni|giorno|days?)\s+(?:fa|ago)\b/
+
+// "alle 15", "alle 15:30", "verso le 9", "at 3pm", "at 15:00", "around 14".
+// In "around 3 days ago" il 3 conta giorni, non è un orario.
+const TIME_OF_DAY =
+  /\b(?:alle|verso le|intorno alle|attorno alle|at|around)\s+(\d{1,2})(?!\s+(?:giorni|giorno|days?)\s+(?:fa|ago)\b)(?:[:.](\d{2}))?\s*(am|pm)?\b/
+
+function parseClock(q: string): { h: number; m: number; text: string } | null {
+  const at = q.match(TIME_OF_DAY)
+  if (!at) return null
+  let h = Number(at[1])
+  const m = at[2] ? Number(at[2]) : 0
+  if (at[3] === 'pm' && h < 12) h += 12
+  if (at[3] === 'am' && h === 12) h = 0
+  if (h > 23 || m > 59) return null
+  return { h, m, text: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` }
+}
+
+/** "N giorni fa", solo se è il primo periodo citato. */
+function parseDaysAgo(q: string, now: Date): TimeRange | null {
+  const match = DAYS_AGO.exec(q)
+  if (!match) return null
+  // Posizioni sulla domanda intera: "ultimi 3 giorni fa" comincia da "ultimi",
+  // e tagliando la domanda a "3 giorni fa" non si riconoscerebbe più.
+  const startsEarlier = (re: RegExp): boolean => {
+    const i = q.search(re)
+    return i >= 0 && i < match.index
+  }
+  if (OTHER_PERIODS.some(startsEarlier)) return null
+  const n = toNum(match[1])
+  if (!n) return null
+
+  // Aritmetica di calendario: con l'ora legale un giorno non dura sempre 24 ore.
+  const day = startOfDay(now)
+  day.setDate(day.getDate() - n)
+  // setDate conserva l'ora: 01:00 se oggi la mezzanotte non esiste.
+  day.setHours(0, 0, 0, 0)
+  const label = n === 1 ? 'yesterday' : `${n} days ago`
+
+  // In "around 2 hours ago" il 2 conta ore: è un altro periodo, non un orario.
+  const clock = parseClock(q.replace(new RegExp(HOURS_AGO, 'g'), '_'))
+  if (clock) {
+    const center = atHour(day, clock.h, clock.m).getTime()
+    return {
+      from: new Date(center - HOUR),
+      to: new Date(center + HOUR),
+      label: `around ${clock.text} ${label}`
+    }
+  }
+  const next = new Date(day)
+  next.setDate(next.getDate() + 1)
+  next.setHours(0, 0, 0, 0)
+  return { from: day, to: next, label }
+}
+
 /**
  * Restituisce la finestra temporale citata nella domanda, oppure null se la
  * domanda non contiene riferimenti temporali riconoscibili.
  */
 export function parseTimeRange(question: string, now: Date = new Date()): TimeRange | null {
   const q = question.toLowerCase()
+  const daysAgo = parseDaysAgo(q, now)
+  if (daysAgo) return daysAgo
+
   const today = startOfDay(now)
   const yesterday = new Date(today.getTime() - DAY)
-  const mentionsYesterday = /\b(ieri|yesterday)\b/.test(q)
+  const mentionsYesterday = YESTERDAY.test(q)
   const refDay = mentionsYesterday ? yesterday : today
 
-  // "alle 15", "alle 15:30", "verso le 9", "at 3pm", "at 15:00", "around 14"
-  const at =
-    q.match(
-      /\b(?:alle|verso le|intorno alle|attorno alle|at|around)\s+(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b/
-    ) ?? null
-  if (at) {
-    let h = Number(at[1])
-    const m = at[2] ? Number(at[2]) : 0
-    if (at[3] === 'pm' && h < 12) h += 12
-    if (at[3] === 'am' && h === 12) h = 0
-    if (h <= 23 && m <= 59) {
-      let center = atHour(refDay, h, m)
-      // "alle 15" detto alle 10 senza "ieri" → le 15 di ieri
-      if (!mentionsYesterday && center.getTime() > now.getTime()) {
-        center = new Date(center.getTime() - DAY)
-      }
-      return {
-        from: new Date(center.getTime() - HOUR),
-        to: minDate(new Date(center.getTime() + HOUR), now),
-        label: `around ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}${
-          center.getTime() < today.getTime() ? ' yesterday' : ' today'
-        }`
-      }
+  const clock = parseClock(q)
+  if (clock) {
+    let center = atHour(refDay, clock.h, clock.m)
+    // "alle 15" detto alle 10 senza "ieri" → le 15 di ieri
+    if (!mentionsYesterday && center.getTime() > now.getTime()) {
+      center = new Date(center.getTime() - DAY)
+    }
+    return {
+      from: new Date(center.getTime() - HOUR),
+      to: minDate(new Date(center.getTime() + HOUR), now),
+      label: `around ${clock.text}${center.getTime() < today.getTime() ? ' yesterday' : ' today'}`
     }
   }
 
   // "3 ore fa", "two hours ago" → finestra ±1h attorno a quel momento
-  const ago = q.match(
-    /\b(\d+|un|una|due|tre|quattro|cinque|sei|one|two|three|four|five|six|an|a)\s+(ore|ora|hours?)\s+(fa|ago)\b/
-  )
+  const ago = q.match(HOURS_AGO)
   if (ago) {
     const n = toNum(ago[1])
     if (n) {
@@ -118,40 +194,28 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
   }
 
   // "ultime 6 ore", "last 12 hours", "past 3 hours", "nelle ultime due ore"
-  const lastHours = q.match(
-    /\b(?:ultim[ei]|last|past)\s+(\d+|due|tre|quattro|cinque|sei|dodici|ventiquattro|two|three|four|five|six|twelve)\s+(?:ore|hours?)\b/
-  )
+  const lastHours = q.match(LAST_HOURS)
   if (lastHours) {
     const n = toNum(lastHours[1])
     if (n) return { from: new Date(now.getTime() - n * HOUR), to: now, label: `last ${n}h` }
   }
-  if (/\b(ultima ora|last hour|past hour)\b/.test(q)) {
+  if (LAST_HOUR.test(q)) {
     return { from: new Date(now.getTime() - HOUR), to: now, label: 'last hour' }
   }
 
   // "ultimi 3 giorni", "last 2 days"
-  const lastDays = q.match(
-    /\b(?:ultimi|last|past)\s+(\d+|due|tre|quattro|cinque|sei|two|three|four|five|six)\s+(?:giorni|days?)\b/
-  )
+  const lastDays = q.match(LAST_DAYS)
   if (lastDays) {
     const n = toNum(lastDays[1])
     if (n) return { from: new Date(now.getTime() - n * DAY), to: now, label: `last ${n} days` }
   }
 
-  if (
-    /\b(settimana scorsa|ultima settimana|ultimi sette giorni|last week|past week|this week|questa settimana)\b/.test(
-      q
-    )
-  ) {
+  if (LAST_WEEK.test(q)) {
     return { from: new Date(now.getTime() - 7 * DAY), to: now, label: 'last 7 days' }
   }
 
   // Parti del giorno
-  if (
-    /\b(stanotte|questa notte|ieri notte|ieri sera|stasera|last night|tonight|overnight|nella notte|durante la notte)\b/.test(
-      q
-    )
-  ) {
+  if (NIGHT.test(q)) {
     // "stanotte" / "ieri notte" = la notte appena passata: ieri 22:00 → oggi 07:00
     // (o fino ad ora, se siamo ancora prima delle 07).
     return {
@@ -160,7 +224,7 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
       label: 'last night (22:00–07:00)'
     }
   }
-  if (/\b(stamattina|questa mattina|stamani|this morning|in mattinata)\b/.test(q)) {
+  if (MORNING.test(q)) {
     const day = mentionsYesterday ? yesterday : today
     return {
       from: atHour(day, 6),
@@ -168,9 +232,7 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
       label: 'morning (06:00–12:00)'
     }
   }
-  if (
-    /\b(oggi pomeriggio|questo pomeriggio|nel pomeriggio|this afternoon|in the afternoon)\b/.test(q)
-  ) {
+  if (AFTERNOON.test(q)) {
     const day = mentionsYesterday ? yesterday : today
     return {
       from: atHour(day, 12),
@@ -182,7 +244,7 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
   if (mentionsYesterday) {
     return { from: yesterday, to: today, label: 'yesterday' }
   }
-  if (/\b(oggi|today|da stamattina|since this morning)\b/.test(q)) {
+  if (TODAY.test(q)) {
     return { from: today, to: now, label: 'today' }
   }
 

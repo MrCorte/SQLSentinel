@@ -1,0 +1,33 @@
+# Ripete la prova dei lavori della factory. Script e regole arrivano dal ramo base, non dalla PR.
+name: factory
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+jobs:
+  factory:
+    if: startsWith(github.head_ref, 'factory/')  # sulle altre PR risulta saltato, e GitHub lo accetta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # Le dipendenze le installa il comando prepara di factory.toml.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Script dal ramo base
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          mkdir "$RUNNER_TEMP/factory"
+          for name in common prove risk ci; do
+            git show "origin/$BASE:.github/factory/$name.py" > "$RUNNER_TEMP/factory/$name.py"
+          done
+      - run: python "$RUNNER_TEMP/factory/ci.py"

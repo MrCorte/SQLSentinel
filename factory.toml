@@ -1,0 +1,15 @@
+# Regole della factory. Valgono solo dal ramo master: un lavoro non può cambiare le proprie.
+base = "master"
+prepara = "npm ci --no-audit --no-fund"
+test_uno = "npm test -- {file}"
+controlli = ["npm test", "npm run typecheck", "npm run lint"]
+cartelle_test = ["src/*__tests__/*", "src/*.test.ts", "src/*.test.tsx"]
+# src/ comprende accessi, credenziali, T-SQL, azioni dell'AI e aggiornamenti automatici.
+# Per ora anche src/renderer/: i test possono passare con una schermata rotta.
+rischio_alto = [
+  "src/", "build/", "docker/", "scripts/", "resources/", "knowledge-pipeline/",
+  "electron*", "dev-app-update.yml", "docker-compose.yml",
+  "tsconfig*.json", "vitest.config.ts", "eslint.config.mjs", ".gitignore",
+]
+merge_automatico = "medio"
+controlli_ci = ["verify", "revisione"]

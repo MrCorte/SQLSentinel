@@ -1,0 +1,42 @@
+# Fa rileggere i lavori della factory a un revisore senza shell. Senza il suo verde il Lander non fa il merge.
+# pull_request_target usa questo file e gli script dal ramo base, e può leggere i secret:
+# qui il codice della PR si legge soltanto. Non aggiungere passi che lo eseguono o lo installano.
+name: revisione
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+  statuses: write
+concurrency:
+  group: revisione-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  rilettura:
+    if: startsWith(github.head_ref, 'factory/') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # npm, più sotto, esegue codice di terzi: il token non deve restare nella cartella.
+          persist-credentials: false
+      - name: Scarica il commit della PR senza estrarlo
+        env:
+          SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          accesso=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$accesso"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $accesso" fetch --no-tags origin "$SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358
+      - run: python .github/factory/revisione.py
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}

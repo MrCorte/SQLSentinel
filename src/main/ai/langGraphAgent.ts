@@ -705,10 +705,13 @@ export async function langGraphStream(
     // still gets useful context from the tools that succeeded
     const targetServerId = options?.targetServerId
     const scope = buildRequestScope(question, targetServerId)
-    const schemaPromise = targetServerId
+    // Le tabelle seguono il server dei dati: con due o più server nessun elenco,
+    // e senza server selezionato nell'app il blocco non c'è mai.
+    const schemaServer = targetServerId && scope.scoped.length === 1 ? scope.scoped[0] : undefined
+    const schemaPromise = schemaServer
       ? invokeWithEvent(
           'get_target_schema',
-          async () => (await getTargetSchemaBlock(targetServerId)) ?? '',
+          async () => (await getTargetSchemaBlock(schemaServer.id)) ?? '',
           onEvent,
           (s) => (s ? s.slice(0, 200) : '(none)')
         )
@@ -804,9 +807,9 @@ export async function langGraphStream(
       : ''
     if (telemetryBlock && !telemetry.temporal) contextParts.push(telemetryBlock)
 
-    if (targetSchema && targetSchema.length > 0) {
+    if (schemaServer && targetSchema) {
       contextParts.push(
-        `<<TARGET_SCHEMA>>\nObjects available on the currently selected server (use only these table/view names — do not invent):\n${targetSchema.slice(0, 2500)}\n<<END_TARGET_SCHEMA>>`
+        `<<TARGET_SCHEMA>>\nObjects available on ${serverLabelOf(schemaServer)} (use only these table/view names — do not invent):\n${targetSchema.slice(0, 2500)}\n<<END_TARGET_SCHEMA>>`
       )
     }
 

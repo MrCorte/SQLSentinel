@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { useAiChatStore } from '../store/aiChatStore'
+import { chatHistory, useAiChatStore } from '../store/aiChatStore'
 
 function getStore() {
   return useAiChatStore.getState()
@@ -120,5 +120,40 @@ describe('aiChatStore feedback', () => {
     const msg = getStore().messages[0]
     expect(msg.id).toBeTruthy()
     expect(msg.role).toBe('assistant')
+  })
+})
+
+describe('server recorded on chat messages', () => {
+  beforeEach(() => useAiChatStore.getState().clear())
+
+  it('gives the answer the server of its question', () => {
+    const store = useAiChatStore.getState()
+    store.addMessage({ role: 'user', content: 'chi blocca?', ts: 1, targetServerId: 'b' })
+    store.appendToken('La sessione 57')
+    store.finalizeStreaming()
+    expect(chatHistory(useAiChatStore.getState().messages)).toEqual([
+      { role: 'user', content: 'chi blocca?', targetServerId: 'b' },
+      { role: 'assistant', content: 'La sessione 57', targetServerId: 'b' }
+    ])
+  })
+
+  it('does the same for an error answer', () => {
+    const store = useAiChatStore.getState()
+    store.addMessage({ role: 'user', content: 'chi blocca?', ts: 1, targetServerId: 'b' })
+    store.resetStreaming('timeout')
+    expect(chatHistory(useAiChatStore.getState().messages)[1].targetServerId).toBe('b')
+  })
+
+  it('sends only the last six messages', () => {
+    for (let i = 0; i < 8; i++)
+      useAiChatStore.getState().addMessage({ role: 'user', content: String(i), ts: i })
+    expect(chatHistory(useAiChatStore.getState().messages).map((m) => m.content)).toEqual([
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7'
+    ])
   })
 })

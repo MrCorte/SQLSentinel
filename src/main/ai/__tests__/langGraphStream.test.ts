@@ -222,6 +222,83 @@ describe('langGraphStream', () => {
       expect(buildServerActionTools).toHaveBeenCalledWith('id-1', expect.any(Function))
     })
 
+    describe('chat history when fix tools are active', () => {
+      const turn = (question: string, answer: string, targetServerId?: string) => [
+        { role: 'user' as const, content: question, targetServerId },
+        { role: 'assistant' as const, content: answer, targetServerId }
+      ]
+      const sent = () => mockProviderStream.mock.calls[0][0]
+      const sentText = () => JSON.stringify(sent().messages)
+
+      it('drops turns made while another server was selected, even if no server is named', async () => {
+        const history = turn('chi blocca?', 'La sessione 57 blocca le altre', 'id-2')
+        await langGraphStream('risolvi', history, () => {}, { targetServerId: 'id-1' })
+        expect(buildServerActionTools).toHaveBeenCalledWith('id-1', expect.any(Function))
+        expect(sentText()).not.toContain('57')
+        expect(sent().messages).toEqual([{ role: 'user', content: 'risolvi' }])
+        expect(sent().systemPrompt).toContain('Earlier messages about other servers were left out')
+      })
+
+      it('drops turns with no selected server and turns that do not say which one', async () => {
+        const history = [
+          ...turn('quali server hanno problemi?', 'Blocca la sessione 57'),
+          { role: 'user' as const, content: 'e poi?' },
+          { role: 'assistant' as const, content: 'Anche la 58' }
+        ]
+        await langGraphStream('risolvi', history, () => {}, { targetServerId: 'id-1' })
+        expect(sent().messages).toEqual([{ role: 'user', content: 'risolvi' }])
+      })
+
+      it('drops the whole turn when its question or answer names another server', async () => {
+        const history = [
+          ...turn('chi blocca su srv2?', 'La sessione 57', 'id-1'),
+          ...turn('altro?', 'Su srv3 la sessione 58', 'id-1')
+        ]
+        await langGraphStream('risolvi', history, () => {}, { targetServerId: 'id-1' })
+        expect(sent().messages).toEqual([{ role: 'user', content: 'risolvi' }])
+      })
+
+      it('keeps turns about the selected server, also after a detour on another one', async () => {
+        const history = [
+          ...turn('chi blocca?', 'La sessione 12', 'id-1'),
+          ...turn('e qui?', 'La sessione 57', 'id-2'),
+          ...turn('e su srv2?', 'La sessione 58', 'id-2')
+        ]
+        await langGraphStream('risolvi', history, () => {}, { targetServerId: 'id-1' })
+        expect(sent().messages).toEqual([
+          { role: 'user', content: 'chi blocca?' },
+          { role: 'assistant', content: 'La sessione 12' },
+          { role: 'user', content: 'risolvi' }
+        ])
+      })
+
+      it('drops an answer whose question was cut off, because it may have named another server', async () => {
+        const history = [
+          { role: 'assistant' as const, content: 'La sessione 57', targetServerId: 'id-1' },
+          ...turn('chi blocca?', 'La sessione 12', 'id-1')
+        ]
+        await langGraphStream('risolvi', history, () => {}, { targetServerId: 'id-1' })
+        expect(sentText()).not.toContain('57')
+        expect(sentText()).toContain('12')
+        // cut off by the length limit, not because of another server
+        expect(sent().systemPrompt).not.toContain('were left out')
+      })
+
+      it('says nothing about left out messages when none were', async () => {
+        await langGraphStream('risolvi', turn('chi blocca?', 'La 12', 'id-1'), () => {}, {
+          targetServerId: 'id-1'
+        })
+        expect(sent().systemPrompt).not.toContain('were left out')
+      })
+
+      it('sends the full history when fix tools are not available', async () => {
+        const history = turn('chi blocca?', 'La sessione 57', 'id-2')
+        await langGraphStream('spiega meglio', history, () => {})
+        expect(sentText()).toContain('57')
+        expect(sent().messages[0]).toEqual({ role: 'user', content: 'chi blocca?' })
+      })
+    })
+
     it('includes SLOW_QUERIES for performance questions, scoped to the named server', async () => {
       await langGraphStream('perché srv2 è lento?', [], () => {})
       const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string

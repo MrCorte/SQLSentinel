@@ -123,6 +123,12 @@ describe('parseTimeRange: "N giorni fa"', () => {
     check('around 3 days ago, at 3pm', at(9, 14), at(9, 16))
   })
 
+  it('does not read the hours of a later "N hours ago" as a time of day', () => {
+    check('3 days ago it was slow, around 2 hours ago it was fine', at(9, 0), at(10, 0))
+    check('3 giorni fa era lento, verso le 2 ore fa no', at(9, 0), at(10, 0))
+    check('3 days ago it was slow, around 2 hours ago it was fine, at 3pm', at(9, 14), at(9, 16))
+  })
+
   it('labels the right day', () => {
     for (const q of ['3 giorni fa', '3 days ago at 3pm']) {
       const { label } = parseTimeRange(q, NOW)!

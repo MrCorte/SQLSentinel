@@ -127,7 +127,8 @@ function parseDaysAgo(q: string, now: Date): TimeRange | null {
   day.setDate(day.getDate() - n)
   const label = n === 1 ? 'yesterday' : `${n} days ago`
 
-  const clock = parseClock(q)
+  // In "around 2 hours ago" il 2 conta ore: è un altro periodo, non un orario.
+  const clock = parseClock(q.replace(new RegExp(HOURS_AGO, 'g'), '_'))
   if (clock) {
     const center = atHour(day, clock.h, clock.m).getTime()
     return {

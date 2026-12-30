@@ -70,6 +70,8 @@ REMEDIATION ACTIONS (available now via tools):
 export interface AgentHistory {
   role: 'user' | 'assistant'
   content: string
+  /** Server selected in the app when the message was written, if any. */
+  targetServerId?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +105,33 @@ export function questionTargetsOtherServers(question: string, targetServerId: st
   }
   const mentioned = matchServers(question, all)
   return mentioned.some((s) => s.id !== targetServerId)
+}
+
+const HISTORY_LEFT_OUT_PROMPT = `
+Earlier messages about other servers were left out of this conversation. If the user refers to something that is not in the context or in the messages below, say so and ask which server they mean; do not guess.`
+
+/**
+ * The chat turns that only concern the target server. Fix tools are bound to
+ * that server, so a session id or an object name read elsewhere must not reach
+ * the model next to them. A turn is dropped as a whole when either message was
+ * written with another server (or none) selected, or names another server. An
+ * answer without its question is dropped too: the question may have named one.
+ */
+function historyAbout(history: AgentHistory[], targetServerId: string): AgentHistory[] {
+  const turns: AgentHistory[][] = []
+  for (const message of history) {
+    if (message.role === 'user') turns.push([message])
+    else turns[turns.length - 1]?.push(message)
+  }
+  return turns
+    .filter((turn) =>
+      turn.every(
+        (m) =>
+          m.targetServerId === targetServerId &&
+          !questionTargetsOtherServers(m.content, targetServerId)
+      )
+    )
+    .flat()
 }
 
 function buildRequestScope(question: string, targetServerId?: string): RequestScope {
@@ -854,14 +883,21 @@ export async function langGraphStream(
         : []
     const toolDefs: ToolDefinition[] = actionTools.map(toolDefinitionFromDynamicTool)
     const actionToolMap = new Map(actionTools.map((t) => [t.name, t]))
+    const usableHistory =
+      actionsEnabled && targetServerId ? historyAbout(history, targetServerId) : history
+    // An answer whose question was already cut off by the length limit says nothing
+    // about other servers, so on its own it does not deserve the notice.
+    const firstQuestion = history.findIndex((m) => m.role === 'user')
+    const historyLeftOut =
+      firstQuestion !== -1 && usableHistory.length < history.length - firstQuestion
     const systemPrompt = `${SYSTEM_PROMPT}${actionsEnabled ? ACTION_MODE_PROMPT : ''}${
       actionsTargetMismatch ? ACTION_TARGET_MISMATCH_PROMPT : ''
-    }\n\nContext:\n${guardedContext}`
+    }${actionsEnabled && historyLeftOut ? HISTORY_LEFT_OUT_PROMPT : ''}\n\nContext:\n${guardedContext}`
 
     await provider.stream({
       systemPrompt,
       messages: [
-        ...history.slice(-4).map((h) => ({ role: h.role, content: h.content })),
+        ...usableHistory.slice(-4).map((h) => ({ role: h.role, content: h.content })),
         { role: 'user', content: question }
       ],
       tools: toolDefs,

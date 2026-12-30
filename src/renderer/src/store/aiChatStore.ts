@@ -6,6 +6,21 @@ export interface AiMessage {
   role: 'user' | 'assistant'
   content: string
   ts: number
+  /** Server selected when the question was asked; an answer inherits it. */
+  targetServerId?: string
+}
+
+/** Recent messages in the shape the main process expects. */
+export function chatHistory(
+  messages: AiMessage[]
+): Pick<AiMessage, 'role' | 'content' | 'targetServerId'>[] {
+  return messages
+    .slice(-6)
+    .map(({ role, content, targetServerId }) => ({ role, content, targetServerId }))
+}
+
+function lastQuestionServer(messages: AiMessage[]): string | undefined {
+  return messages.findLast((m) => m.role === 'user')?.targetServerId
 }
 
 export interface ToolStep {
@@ -100,7 +115,16 @@ export const useAiChatStore = create<AiChatStore>((set, get) => ({
     const content = streamingText || (toolSteps.length > 0 ? '*(no text response)*' : '')
     if (!content) return
     set((s) => ({
-      messages: [...s.messages, { id: newId(), role: 'assistant', content, ts: Date.now() }],
+      messages: [
+        ...s.messages,
+        {
+          id: newId(),
+          role: 'assistant',
+          content,
+          ts: Date.now(),
+          targetServerId: lastQuestionServer(s.messages)
+        }
+      ],
       streamingText: '',
       toolSteps: []
     }))
@@ -117,7 +141,8 @@ export const useAiChatStore = create<AiChatStore>((set, get) => ({
           id: newId(),
           role: 'assistant',
           content: `${safe}\n\nMake sure Ollama is running:\n  ollama serve\n  ollama pull gemma4:e4b`,
-          ts: Date.now()
+          ts: Date.now(),
+          targetServerId: lastQuestionServer(s.messages)
         }
       ],
       streamingText: '',

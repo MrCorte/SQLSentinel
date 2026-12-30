@@ -728,7 +728,7 @@ export interface SqlSentinelAPI {
   ): Promise<IpcResult<string>>
   aiAgentStream(
     question: string,
-    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
     options?: { targetServerId?: string }
   ): Promise<IpcResult<void>>
   aiAgentCancel(): Promise<void>

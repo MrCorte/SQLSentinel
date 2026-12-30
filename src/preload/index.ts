@@ -757,7 +757,7 @@ const realApi = {
 
   aiAgentStream: (
     question: string,
-    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
     options?: { targetServerId?: string }
   ): Promise<IpcResult<void>> =>
     ipcRenderer.invoke(IpcChannel.AI_AGENT_STREAM, question, history, options),
@@ -1243,7 +1243,7 @@ const mockApi = {
 
   aiAgentStream: (
     question: string,
-    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
     options?: { targetServerId?: string }
   ): Promise<IpcResult<void>> => {
     void question
@@ -1418,7 +1418,7 @@ const bridgeApi = {
     realApi.aiAgentAsk(q, h),
   aiAgentStream: (
     q: string,
-    h: Array<{ role: 'user' | 'assistant'; content: string }>,
+    h: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
     options?: { targetServerId?: string }
   ) => realApi.aiAgentStream(q, h, options),
   aiAgentCancel: () => realApi.aiAgentCancel(),

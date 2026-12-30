@@ -18,7 +18,7 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import CancelIcon from '@mui/icons-material/Cancel'
 import { tokens } from '../../styles/tokens'
-import { useAiChatStore } from '../../store/aiChatStore'
+import { chatHistory, useAiChatStore } from '../../store/aiChatStore'
 import { useAppStore } from '../../store/appStore'
 import { ThumbsRow } from './ThumbsRow'
 import { ActionCard } from '../actions/ActionCard'
@@ -119,14 +119,12 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
     if (!text || loading) return
 
     setInput('')
-    addMessage({ role: 'user', content: text, ts: Date.now() })
+    const targetServerId = useAppStore.getState().selectedServerId ?? undefined
+    addMessage({ role: 'user', content: text, ts: Date.now(), targetServerId })
     setLoading(true)
     startStreaming()
 
-    const history = useAiChatStore
-      .getState()
-      .messages.slice(-6)
-      .map((m) => ({ role: m.role, content: m.content }))
+    const history = chatHistory(useAiChatStore.getState().messages)
 
     const flushTokens = (): void => {
       tokenRafRef.current = null
@@ -170,7 +168,6 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
     unsubscribeRef.current = unsubscribe
 
     try {
-      const targetServerId = useAppStore.getState().selectedServerId ?? undefined
       const result = await window.sqlSentinel.aiAgentStream(text, history, { targetServerId })
       if (!result.ok) {
         unsubscribeRef.current?.()

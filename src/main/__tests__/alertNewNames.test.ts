@@ -49,6 +49,8 @@ import {
   onAlert,
   onIncidentAlert,
   acknowledgeAlert,
+  syncServers,
+  stopWorker,
   __resetForTests
 } from '../metricsWorker'
 import type { Alert } from '../ipc/types'
@@ -558,5 +560,96 @@ describe('allarmi ricaricati dallo storage', () => {
     reload(alert)
     await runPolls([current])
     expect(notified).toHaveLength(0)
+  })
+})
+
+describe('server tolto dal monitoraggio', () => {
+  const primo = { ip: '10.0.0.1', port: 1433, useWindowsAuth: true }
+  const secondo = { ip: '10.0.0.1', port: 14330, useWindowsAuth: true }
+
+  /** Apre `DB offline: A, B`, poi B torna online: l'allarme resta aperto. */
+  async function apertoConBTornato(): Promise<void> {
+    await runPolls([offline('A', 'B'), offline('A')])
+    notified = []
+  }
+
+  async function rimetti(overrides: Overrides): Promise<void> {
+    vi.mocked(collectMetrics).mockResolvedValue(makeMetrics(overrides))
+    syncServers([primo])
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  it.each<[string, string[], string[]]>([
+    ['solo A', ['A'], []],
+    ['A e B', ['A', 'B'], []],
+    ['A, B e C', ['A', 'B', 'C'], ['DB offline: A, B, C']]
+  ])('rimesso con offline %s', async (_nome, colpiti, nuovi) => {
+    await apertoConBTornato()
+    syncServers([])
+    expect(openMessages()).toEqual(['DB offline: A, B'])
+    await rimetti(offline(...colpiti))
+    expect(messages(notified)).toEqual(nuovi)
+  })
+
+  it.each<[string, Overrides, Overrides]>([
+    ['backup', overdue('A', 'B'), overdue('A')],
+    ['volumi', volumes({ 'D:\\': 5, 'L:\\': 4 }), volumes({ 'D:\\': 5, 'L:\\': 50 })],
+    ['autogrowth', files({ A: 50, B: 40 }), files({ A: 50, B: 500 })]
+  ])('%s: rimesso con gli stessi elementi, 0 allarmi nuovi', async (_nome, tutti, senzaUno) => {
+    await runPolls([tutti, senzaUno])
+    notified = []
+    syncServers([])
+    await rimetti(tutti)
+    expect(notified).toHaveLength(0)
+  })
+
+  it('tolto mentre il worker è in pausa: gli elementi noti sono cancellati', async () => {
+    await apertoConBTornato()
+    stopWorker()
+    syncServers([])
+    await rimetti(offline('A', 'B'))
+    expect(notified).toHaveLength(0)
+  })
+
+  it('tolto con un poll in corso: il poll non riscrive gli elementi noti', async () => {
+    await apertoConBTornato()
+    let finisci: (m: ServerMetrics) => void = () => {}
+    vi.mocked(collectMetrics).mockImplementation(
+      () => new Promise<ServerMetrics>((resolve) => (finisci = resolve))
+    )
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    syncServers([])
+    finisci(makeMetrics(offline('A')))
+    await vi.advanceTimersByTimeAsync(0)
+    await rimetti(offline('A', 'B'))
+    expect(notified).toHaveLength(0)
+  })
+
+  it('server aggiornato: gli elementi noti restano', async () => {
+    await apertoConBTornato()
+    syncServers([{ ...primo, username: 'altro' }])
+    await nextPoll(offline('A', 'B'))
+    expect(messages(notified)).toEqual(['DB offline: A, B'])
+  })
+
+  it.each<[string, string[], string[]]>([
+    ['ancora solo A: 0 allarmi nuovi', ['A'], []],
+    ['B di nuovo offline: 1 allarme, come prima', ['A', 'B'], ['DB offline: A, B']]
+  ])('togliere il primo non tocca il secondo, %s', async (_nome, colpiti, nuovi) => {
+    let delSecondo = offline('A', 'B')
+    vi.mocked(collectMetrics).mockImplementation(async (server) =>
+      makeMetrics(server.port === secondo.port ? delSecondo : offline())
+    )
+    startWorker({ intervalSeconds: 60, servers: [primo, secondo] })
+    await vi.advanceTimersByTimeAsync(0)
+    delSecondo = offline('A')
+    await vi.advanceTimersByTimeAsync(5 * POLL_MS)
+    expect(openMessages()).toEqual(['DB offline: A, B'])
+    notified = []
+
+    syncServers([secondo])
+    delSecondo = offline(...colpiti)
+    await vi.advanceTimersByTimeAsync(5 * POLL_MS)
+    expect(messages(notified)).toEqual(nuovi)
   })
 })

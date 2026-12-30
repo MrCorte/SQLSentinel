@@ -102,11 +102,14 @@ export function registerKnowledgeHandlers(): void {
       event: IpcMainInvokeEvent,
       question: string,
       history: AgentHistory[],
-      options?: { targetServerId?: string }
+      options?: { targetServerId?: string; requestId?: string }
     ): IpcResult<void> => {
       const sender = event.sender
+      // All requests share one channel: the id lets the renderer ignore events of a
+      // request it has already given up on.
+      const requestId = options?.requestId
       const send = (ev: AiStreamEvent): void => {
-        if (!sender.isDestroyed()) sender.send(IpcChannel.AI_STREAM_EVENT, ev)
+        if (!sender.isDestroyed()) sender.send(IpcChannel.AI_STREAM_EVENT, { ...ev, requestId })
       }
       langGraphStream(question, history, send, options).catch((err) => {
         send({ type: 'error', message: safeError(err) })

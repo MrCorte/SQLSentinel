@@ -40,6 +40,7 @@ import type {
   LoginResult,
   ChangePasswordResult,
   AiStreamEvent,
+  AiChatStreamEvent,
   IncidentAiStats,
   StorageConnectionParams,
   StorageConfigInfo,
@@ -151,6 +152,7 @@ export type {
 export type { StoredServer } from '../main/store/sqlserver/serverRepository'
 export type {
   AiStreamEvent,
+  AiChatStreamEvent,
   AiProviderSettings,
   AiProviderName,
   AiFeedbackSaveInput,
@@ -758,14 +760,14 @@ const realApi = {
   aiAgentStream: (
     question: string,
     history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
-    options?: { targetServerId?: string }
+    options?: { targetServerId?: string; requestId?: string }
   ): Promise<IpcResult<void>> =>
     ipcRenderer.invoke(IpcChannel.AI_AGENT_STREAM, question, history, options),
 
   aiAgentCancel: (): Promise<void> => ipcRenderer.invoke(IpcChannel.AI_AGENT_CANCEL),
 
-  onAiStreamEvent: (callback: (event: AiStreamEvent) => void): (() => void) => {
-    const listener = (_event: IpcRendererEvent, ev: AiStreamEvent) => callback(ev)
+  onAiStreamEvent: (callback: (event: AiChatStreamEvent) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, ev: AiChatStreamEvent) => callback(ev)
     ipcRenderer.on(IpcChannel.AI_STREAM_EVENT, listener)
     return () => ipcRenderer.removeListener(IpcChannel.AI_STREAM_EVENT, listener)
   },
@@ -1244,7 +1246,7 @@ const mockApi = {
   aiAgentStream: (
     question: string,
     history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
-    options?: { targetServerId?: string }
+    options?: { targetServerId?: string; requestId?: string }
   ): Promise<IpcResult<void>> => {
     void question
     void history
@@ -1277,7 +1279,7 @@ const mockApi = {
     data: undefined
   }),
 
-  onAiStreamEvent: (_cb: (event: AiStreamEvent) => void): (() => void) => {
+  onAiStreamEvent: (_cb: (event: AiChatStreamEvent) => void): (() => void) => {
     return () => {
       /* no-op in mock */
     }
@@ -1419,10 +1421,10 @@ const bridgeApi = {
   aiAgentStream: (
     q: string,
     h: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
-    options?: { targetServerId?: string }
+    options?: { targetServerId?: string; requestId?: string }
   ) => realApi.aiAgentStream(q, h, options),
   aiAgentCancel: () => realApi.aiAgentCancel(),
-  onAiStreamEvent: (cb: (e: AiStreamEvent) => void) => realApi.onAiStreamEvent(cb),
+  onAiStreamEvent: (cb: (e: AiChatStreamEvent) => void) => realApi.onAiStreamEvent(cb),
   aiGetSettings: () => realApi.aiGetSettings(),
   aiSaveSettings: (s: Partial<AiProviderSettings>) => realApi.aiSaveSettings(s),
   aiCheckProvider: () => realApi.aiCheckProvider(),

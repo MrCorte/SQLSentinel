@@ -45,7 +45,7 @@ function sanitizeAiError(raw: string): string {
   return 'Error: AI provider error. Check your provider settings and try again.'
 }
 
-function newId(): string {
+export function newId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return crypto.randomUUID()
   }

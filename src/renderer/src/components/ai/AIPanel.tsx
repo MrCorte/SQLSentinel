@@ -18,14 +18,12 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import CancelIcon from '@mui/icons-material/Cancel'
 import { tokens } from '../../styles/tokens'
-import { chatHistory, useAiChatStore } from '../../store/aiChatStore'
+import { chatHistory, newId, useAiChatStore } from '../../store/aiChatStore'
 import { useAppStore } from '../../store/appStore'
 import { ThumbsRow } from './ThumbsRow'
 import { ActionCard } from '../actions/ActionCard'
 import type { ToolStep } from '../../store/aiChatStore'
 import type { AiProviderSettings } from '../../../../preload/index'
-
-type AiStreamEvent = Parameters<Parameters<typeof window.sqlSentinel.onAiStreamEvent>[0]>[0]
 
 const PANEL_WIDTH = 420
 
@@ -114,6 +112,21 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
+  /** Stop listening to the current request and discard its unflushed text. */
+  const dropRequest = useCallback(() => {
+    unsubscribeRef.current?.()
+    unsubscribeRef.current = null
+    if (tokenRafRef.current) cancelAnimationFrame(tokenRafRef.current)
+    tokenRafRef.current = null
+    tokenBufRef.current = ''
+  }, [])
+
+  const handleClear = useCallback(() => {
+    if (unsubscribeRef.current) void window.sqlSentinel.aiAgentCancel()
+    dropRequest()
+    clear()
+  }, [clear, dropRequest])
+
   const sendMessage = useCallback(async () => {
     const text = input.trim()
     if (!text || loading) return
@@ -122,7 +135,9 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
     const targetServerId = useAppStore.getState().selectedServerId ?? undefined
     addMessage({ role: 'user', content: text, ts: Date.now(), targetServerId })
     setLoading(true)
+    dropRequest()
     startStreaming()
+    const requestId = newId()
 
     const history = chatHistory(useAiChatStore.getState().messages)
 
@@ -134,8 +149,9 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
       }
     }
 
-    const unsubscribe = window.sqlSentinel.onAiStreamEvent((ev: AiStreamEvent) => {
-      if (!mountedRef.current) return
+    const unsubscribe = window.sqlSentinel.onAiStreamEvent((ev) => {
+      // Late events of an earlier request must not end up in this answer
+      if (!mountedRef.current || ev.requestId !== requestId) return
       if (ev.type === 'token') {
         tokenBufRef.current += ev.text
         if (!tokenRafRef.current) tokenRafRef.current = requestAnimationFrame(flushTokens)
@@ -168,7 +184,10 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
     unsubscribeRef.current = unsubscribe
 
     try {
-      const result = await window.sqlSentinel.aiAgentStream(text, history, { targetServerId })
+      const result = await window.sqlSentinel.aiAgentStream(text, history, {
+        targetServerId,
+        requestId
+      })
       if (!result.ok) {
         unsubscribeRef.current?.()
         unsubscribeRef.current = null
@@ -182,7 +201,7 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
       resetStreaming(err instanceof Error ? err.message : String(err))
       if (mountedRef.current) setLoading(false)
     }
-  }, [input, loading, addMessage, setLoading, startStreaming, appendToken, addToolStep, completeToolStep, finalizeStreaming, resetStreaming, upsertProposedAction])
+  }, [input, loading, addMessage, setLoading, dropRequest, startStreaming, appendToken, addToolStep, completeToolStep, finalizeStreaming, resetStreaming, upsertProposedAction])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -234,7 +253,7 @@ export function AIPanel({ open, onClose }: AIPanelProps): React.JSX.Element {
           <Tooltip title="Clear history">
             <IconButton
               size="small"
-              onClick={clear}
+              onClick={handleClear}
               aria-label="Clear AI chat history"
               sx={{ color: 'rgba(255,255,255,0.8)' }}
             >

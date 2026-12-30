@@ -557,6 +557,9 @@ export interface IncidentDetail {
   audit: IncidentAuditEntry[]
 }
 
+/** Chat event tagged with the request that produced it. */
+export type AiChatStreamEvent = AiStreamEvent & { requestId?: string }
+
 export type AiStreamEvent =
   | { type: 'status'; status: 'running' | 'completed' | 'failed'; message?: string }
   | { type: 'tool_start'; name: string }
@@ -729,10 +732,10 @@ export interface SqlSentinelAPI {
   aiAgentStream(
     question: string,
     history: Array<{ role: 'user' | 'assistant'; content: string; targetServerId?: string }>,
-    options?: { targetServerId?: string }
+    options?: { targetServerId?: string; requestId?: string }
   ): Promise<IpcResult<void>>
   aiAgentCancel(): Promise<void>
-  onAiStreamEvent(callback: (event: AiStreamEvent) => void): () => void
+  onAiStreamEvent(callback: (event: AiChatStreamEvent) => void): () => void
   aiGetSettings(): Promise<IpcResult<AiProviderSettings>>
   aiSaveSettings(settings: Partial<AiProviderSettings>): Promise<IpcResult<null>>
   aiCheckProvider(): Promise<IpcResult<boolean>>

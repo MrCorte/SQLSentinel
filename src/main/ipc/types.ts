@@ -194,6 +194,9 @@ export interface AiProviderSettings {
   agentActionsEnabled: boolean
 }
 
+/** Chat event tagged with the request that produced it. */
+export type AiChatStreamEvent = AiStreamEvent & { requestId?: string }
+
 export type AiStreamEvent =
   | { type: 'status'; status: 'running' | 'completed' | 'failed'; message?: string }
   | { type: 'tool_start'; name: string }

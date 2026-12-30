@@ -404,6 +404,8 @@ function buildShrinkSuggestion(
 interface AlertElement {
   id: string
   label: string
+  /** Come compariva nei testi salvati in un formato precedente. */
+  oldLabel?: string
 }
 
 const named = (label: string): AlertElement => ({ id: label, label })
@@ -527,14 +529,16 @@ function evaluateAlerts(
     (f) => f.growth === 0 && f.used_mb > 0 && f.free_mb < 100
   )
   if (noGrowthLowSpace.length > 0) {
+    const label = (f: DatabaseFile): string => `${f.database_name}/${f.file_name} (${f.type_desc})`
     const desc = noGrowthLowSpace
-      .map((f) => `${f.database_name} (${f.type_desc}): ${f.free_mb.toFixed(0)} MB free`)
+      .map((f) => `${label(f)}: ${f.free_mb.toFixed(0)} MB free`)
       .join(', ')
     pushListed(
       make('disk_space_low', 'WARNING', `Autogrowth disabled: ${desc}`, undefined, 'autogrowth'),
       noGrowthLowSpace.map((f) => ({
         id: `${f.database_name}/${f.file_name}`,
-        label: `${f.database_name} (${f.type_desc})`
+        label: label(f),
+        oldLabel: `${f.database_name} (${f.type_desc})`
       }))
     )
   }
@@ -574,7 +578,10 @@ function hasNewElement(key: string, openId: string, elements: AlertElement[]): b
   const known = knownElements.get(key)
   if (known) return elements.some((e) => !known.has(e.id))
   const open = storedAlerts.find((a) => a.id === openId)
-  return open !== undefined && !allListedIn(open.message, elements)
+  if (open === undefined || allListedIn(open.message, elements)) return false
+  // Un testo di formato precedente si confronta con le etichette di allora.
+  const oldElements = elements.map((e) => ({ ...e, label: e.oldLabel ?? e.label }))
+  return !allListedIn(open.message, oldElements)
 }
 
 /**

@@ -425,7 +425,7 @@ describe("sostituzione dell'allarme aperto", () => {
   it('autogrowth: database nuovo, elenco completo', async () => {
     await runPolls([namedFiles(['A', 'a1', 50]), namedFiles(['A', 'a1', 50], ['B', 'b1', 40])])
     expect(openMessages()).toEqual([
-      'Autogrowth disabled: A (ROWS): 50 MB free, B (ROWS): 40 MB free'
+      'Autogrowth disabled: A/a1 (ROWS): 50 MB free, B/b1 (ROWS): 40 MB free'
     ])
   })
 
@@ -482,6 +482,45 @@ describe('allarmi ricaricati dallo storage', () => {
     await runPolls([offline('A', 'B')])
     expect(messages(notified)).toEqual(['DB offline: A, B'])
     expect(openMessages()).toEqual(['DB offline: A, B'])
+  })
+
+  const v1 = 'Vendite/v1 (ROWS): 50 MB free'
+  const v2 = 'Vendite/v2 (ROWS): 40 MB free'
+  const prima = 'Vendite (ROWS): 50 MB free' // formato precedente, senza il nome del file
+
+  it.each<[string, string, [string, string, number][], string[]]>([
+    ['v1 ancora pieno', v1, [['Vendite', 'v1', 50]], []],
+    ['v1 ora con 30 MB', v1, [['Vendite', 'v1', 30]], []],
+    ['v2 al posto di v1', v1, [['Vendite', 'v2', 40]], [v2]],
+    [
+      'v1 e v2',
+      v1,
+      [
+        ['Vendite', 'v1', 50],
+        ['Vendite', 'v2', 40]
+      ],
+      [`${v1}, ${v2}`]
+    ],
+    ['testo di prima, v1', prima, [['Vendite', 'v1', 50]], []],
+    [
+      'testo di prima, v1 e v2',
+      prima,
+      [
+        ['Vendite', 'v1', 50],
+        ['Vendite', 'v2', 40]
+      ],
+      [`${v1}, ${v2}`]
+    ]
+  ])('autogrowth, %s', async (_nome, salvato, colpiti, nuovi) => {
+    reload(
+      stored(`Autogrowth disabled: ${salvato}`, {
+        category: 'disk_space_low',
+        severity: 'WARNING',
+        dedupTag: 'autogrowth'
+      })
+    )
+    await runPolls([namedFiles(...colpiti)])
+    expect(messages(notified)).toEqual(nuovi.map((voci) => `Autogrowth disabled: ${voci}`))
   })
 
   it('autogrowth: due file dello stesso database contano due voci', async () => {

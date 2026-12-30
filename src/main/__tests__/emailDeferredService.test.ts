@@ -1,5 +1,5 @@
 // Email rimandata quando, prima della scadenza, il service torna a essere il
-// collector: il worker in-app è fermo e il suo oggetto allarme non cambia più.
+// collector: se alla scadenza è connesso l'email non parte e si perde.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Alert } from '../ipc/types'
 
@@ -118,21 +118,84 @@ describe('email rimandata con il service tornato attivo', () => {
     expect(await emailsAfterDeadline([resolved])).toBe(0)
   })
 
-  it('ancora aperto nel service: parte', async () => {
-    expect(await emailsAfterDeadline([fromService(pending)])).toBe(1)
+  it('ancora aperto nel service: non parte', async () => {
+    expect(await emailsAfterDeadline([fromService(pending)])).toBe(0)
   })
 
-  it('il service ha un altro id per lo stesso problema, ancora aperto: parte', async () => {
-    expect(await emailsAfterDeadline([fromService(offlineAlert('svc-1', 'A, B'))])).toBe(1)
+  it('il service ha un altro id per lo stesso problema, ancora aperto: non parte', async () => {
+    expect(await emailsAfterDeadline([fromService(offlineAlert('svc-1', 'A, B'))])).toBe(0)
   })
 
   it('il service non ha più nessun allarme aperto per il problema: non parte', async () => {
     expect(await emailsAfterDeadline([])).toBe(0)
   })
 
-  it('il service non risponde: vale lo stato nel main, parte', async () => {
+  it('il service non risponde: non parte', async () => {
     mockServiceGetAlerts.mockRejectedValue(new Error('fetch failed'))
     await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+  })
+
+  it('il service ha aperto solo un allarme su altri database: non parte, senza chiedere', async () => {
+    expect(await emailsAfterDeadline([fromService(offlineAlert('svc-1', 'C'))])).toBe(0)
+    expect(mockServiceGetAlerts).not.toHaveBeenCalled()
+  })
+
+  it("il service cade dopo la scadenza: l'email persa non parte più", async () => {
+    await at('10:20')
+    mockGetStatus.mockReturnValue('disconnected')
+    await at('11:00')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['disconnected', 'connecting'])(
+    "service %s alla scadenza, allarme aperto nell'app: parte",
+    async (status) => {
+      await at('10:12')
+      mockGetStatus.mockReturnValue(status)
+      await at('10:30')
+      expect(mockSendMail).toHaveBeenCalledTimes(2)
+      expect(mockSendMail.mock.calls[1][0].html).toContain('DB offline: A, B')
+    }
+  )
+
+  it('confermato nel service, che poi cade prima della scadenza: parte', async () => {
+    const { registerAlarmHandlers } = await import('../ipc/handlers/alarms.ipc')
+    registerAlarmHandlers()
+    await at('10:10')
+    await handlers.get('alerts:acknowledge')!({}, { alertId: 'alert-2' })
+    await at('10:12')
+    mockGetStatus.mockReturnValue('disconnected')
+    await at('10:30')
     expect(mockSendMail).toHaveBeenCalledTimes(2)
+  })
+
+  it("l'email persa non occupa il limite: l'allarme successivo parte subito", async () => {
+    const { sendAlertEmail } = await import('../emailService')
+    await at('10:16')
+    await sendAlertEmail(offlineAlert('alert-3', 'C'))
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    expect(mockSendMail.mock.calls[1][0].html).toContain('DB offline: C')
+  })
+
+  it("invio fallito con il service connesso: l'allarme fermato nel frattempo parte subito", async () => {
+    const { sendAlertEmail } = await import('../emailService')
+    mockServiceGetAlerts.mockResolvedValue({
+      ok: true,
+      data: [fromService(offlineAlert('alert-4', 'D'))]
+    })
+    await at('10:31')
+    mockSendMail.mockClear()
+    let fail!: (err: Error) => void
+    mockSendMail.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    const first = sendAlertEmail(offlineAlert('alert-3', 'C'))
+    const failed = expect(first).rejects.toThrow('smtp down')
+    await at('10:32')
+    await sendAlertEmail(offlineAlert('alert-4', 'D'))
+    fail(new Error('smtp down'))
+    await failed
+    await at('10:33')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    expect(mockSendMail.mock.calls[1][0].html).toContain('DB offline: D')
   })
 })

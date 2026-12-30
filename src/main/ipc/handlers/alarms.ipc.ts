@@ -29,9 +29,11 @@ export function registerAlarmHandlers(): void {
     IpcChannel.ALERTS_ACKNOWLEDGE,
     async (_event: IpcMainInvokeEvent, req: AcknowledgeAlertRequest): Promise<IpcResult<null>> => {
       try {
-        if (serviceIsActive()) await serviceApi.acknowledgeAlert(req.alertId)
-        // Anche nel main: un allarme del worker in-app può avere un'email in attesa.
-        acknowledgeAlert(req.alertId)
+        if (!serviceIsActive()) {
+          acknowledgeAlert(req.alertId)
+          return { ok: true, data: null }
+        }
+        await serviceApi.acknowledgeAlert(req.alertId)
         return { ok: true, data: null }
       } catch (err) {
         log.error('[IPC] ALERTS_ACKNOWLEDGE:', safeError(err))

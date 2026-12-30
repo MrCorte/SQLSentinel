@@ -75,6 +75,7 @@ interface PollJob {
   lastSuccess: number | null // ms timestamp of last successful collect
   pollCount: number // total successful polls — drives SAVE_EVERY_N logic
   inFlight?: boolean // true while a poll is executing — prevents re-dispatch by the backstop timer
+  removed?: boolean // set by syncServers: an in-flight poll must not remember anything
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +608,7 @@ function canAutoResolve(category: string, dedupTag: string, metrics: ServerMetri
   }
 }
 
-function processAlerts(sid: string, metrics: ServerMetrics): void {
+function processAlerts(sid: string, metrics: ServerMetrics, removed?: boolean): void {
   const elementsByKey = new Map<string, AlertElement[]>()
   const candidates = evaluateAlerts(sid, metrics, elementsByKey)
 
@@ -634,7 +635,8 @@ function processAlerts(sid: string, metrics: ServerMetrics): void {
       openAlertKeys.delete(key)
       resolvedIds.push(openId)
     }
-    knownElements.set(key, new Set(elements.map((e) => e.id)))
+    // Un poll ancora in corso quando il server viene tolto non li riscrive.
+    if (!removed) knownElements.set(key, new Set(elements.map((e) => e.id)))
   }
   if (resolvedIds.length > 0) {
     const now = new Date()
@@ -784,7 +786,7 @@ async function runJob(sid: string, job: PollJob): Promise<void> {
 
     const delta = computeDelta(sid, pushMetrics)
     enqueueBatchPush(sid, delta)
-    processAlerts(sid, enrichedMetrics)
+    processAlerts(sid, enrichedMetrics, job.removed)
 
     // Persistenze indipendenti (lista DB e conteggio CPU) girano in parallelo:
     // toccano tabelle/store diversi e prima erano awaited in serie, trattenendo
@@ -1129,12 +1131,18 @@ export function syncServers(servers: CollectMetricsRequest[]): void {
       // forever as servers are added and removed over the lifetime of the app.
       const record = serverStore.getStrippedByIpPort(job.server.ip, job.server.port)
       if (record) invalidateCustomFieldsForServer(record.id)
+      job.removed = true
       jobs.delete(sid)
       previousMetrics.delete(sid)
       metricsHistory.delete(sid)
       dbOfflineTimestamps.delete(sid)
       lastHealthFailCount.delete(sid)
     }
+  }
+  // Non dal giro sui job: dopo stopWorker (pausa) sono già vuoti.
+  const prefixes = [...incoming].map((sid) => `${sid}:`)
+  for (const key of knownElements.keys()) {
+    if (!prefixes.some((p) => key.startsWith(p))) knownElements.delete(key)
   }
 
   scheduleTick()

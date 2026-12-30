@@ -28,11 +28,8 @@ function toUpdatePatch(data: Record<string, unknown>): Partial<StoredServer> {
 
 function refreshWorker(): void {
   const servers = serverStore.getAll()
-  if (servers.length === 0) {
-    stopWorker()
-    return
-  }
   syncServers(servers.map(toCollectRequest))
+  if (servers.length === 0) stopWorker()
 }
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────

@@ -1046,7 +1046,7 @@ const mockApi = {
     Promise.resolve({
       ok: true,
       data: {
-        retentionMinutes: 60,
+        retentionMinutes: 1440,
         backgroundEnabled: true,
         backgroundMode: 'light',
         backgroundIntervalMinutes: 30,

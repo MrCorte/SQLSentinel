@@ -10,7 +10,7 @@ export type { WorkerContextValue } from './WorkerContextDef'
 export function WorkerProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
   const [intervalSeconds, setIntervalSeconds] = useState(0)
   const [connection, setConnection] = useState<CollectMetricsRequest | null>(null)
-  const [retentionMinutes, setRetentionMinutes] = useState(60)
+  const [retentionMinutes, setRetentionMinutes] = useState(1440)
 
   // useRef for the Map: never recreated → no data loss on re-render
   const historyMapRef = useRef<Map<string, MetricsHistoryPoint[]>>(new Map())

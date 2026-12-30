@@ -173,7 +173,7 @@ GO
 IF (SELECT COUNT(*) FROM dbo.settings) = 0
 BEGIN
     INSERT INTO dbo.settings ([key], value) VALUES
-        (N'retentionMinutes',              N'60'),
+        (N'retentionMinutes',              N'1440'),
         (N'background_enabled',            N'true'),
         (N'background_mode',               N'light'),
         (N'background_interval_minutes',   N'30'),

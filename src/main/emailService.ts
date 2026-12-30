@@ -191,8 +191,18 @@ export async function sendAlertEmail(alert: Alert): Promise<void> {
     alert.message,
     alert.detectedAt.getTime()
   )
-  await sendEmail(settings, settings.emailRecipients, subject, html)
+  // Il limite si occupa prima dell'invio: con SMTP lento un altro allarme non deve passare.
+  const previous = emailDedup.get(key) ?? 0
   emailDedup.set(key, Date.now())
+  try {
+    await sendEmail(settings, settings.emailRecipients, subject, html)
+  } catch (err) {
+    emailDedup.set(key, previous)
+    // Chi è stato fermato durante l'invio fallito non deve aspettare: il limite è libero.
+    const pending = deferred.get(key)
+    if (pending) deferEmail(key, pending.alert)
+    throw err
+  }
 }
 
 export async function sendTestEmail(): Promise<IpcResult<null>> {

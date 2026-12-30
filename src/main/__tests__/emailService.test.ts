@@ -219,6 +219,52 @@ describe('sendAlertEmail: email rimandata alla scadenza del limite', () => {
     await at('10:30')
     expect(mockSendMail).toHaveBeenCalledTimes(3)
   })
+
+  // SMTP lento: l'invio finisce (o fallisce) dopo 3 secondi.
+  function slowSendOnce(error?: Error): void {
+    mockSendMail.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) =>
+          setTimeout(() => (error ? reject(error) : resolve({ messageId: 'ok' })), 3_000)
+        )
+    )
+  }
+
+  it("allarme arrivato mentre l'email rimandata è in invio: aspetta le 10:30", async () => {
+    await at('10:05')
+    const first = offlineAlert('A, B')
+    await send(first)
+    slowSendOnce()
+    await at('10:15')
+    await vi.advanceTimersByTimeAsync(1_000)
+    first.acknowledgedAt = new Date()
+    await send(offlineAlert('A, B, C'))
+    await at('10:29')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(3)
+    expect(sentHtml(2)).toContain('DB offline: A, B, C\n')
+  })
+
+  it('invio fallito: il limite non resta occupato', async () => {
+    await at('10:20')
+    mockSendMail.mockRejectedValueOnce(new Error('SMTP down'))
+    await expect(send(offlineAlert('A, B'))).rejects.toThrow('SMTP down')
+    await send(offlineAlert('A, B, C'))
+    expect(mockSendMail).toHaveBeenCalledTimes(3)
+  })
+
+  it("invio fallito: parte subito l'allarme arrivato nel frattempo", async () => {
+    await at('10:20')
+    slowSendOnce(new Error('SMTP down'))
+    const failed = expect(send(offlineAlert('A, B'))).rejects.toThrow('SMTP down')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await send(offlineAlert('A, B, C'))
+    await at('10:21')
+    await failed
+    expect(mockSendMail).toHaveBeenCalledTimes(3)
+    expect(sentHtml(2)).toContain('DB offline: A, B, C\n')
+  })
 })
 
 describe('sendTestEmail', () => {

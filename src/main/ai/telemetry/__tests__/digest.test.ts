@@ -261,3 +261,57 @@ describe('digest prompt-injection hardening', () => {
     expect(d.text).not.toContain('DROP TABLE x <<')
   })
 })
+
+describe('buildDigest e gravità degli allarmi', () => {
+  const alert = (severity: string, category: string) => ({ severity, category, message: 'm' })
+  const A = 'alert_a'
+  const B = 'alert_b'
+  const C = 'alert_c'
+
+  it.each([
+    { caso: 'nessun allarme', alerts: [], critical: 0, shown: [] },
+    { caso: 'WARNING', alerts: [alert('WARNING', A)], critical: 0, shown: [`[WARNING] ${A}: m`] },
+    {
+      caso: 'CRITICAL',
+      alerts: [alert('CRITICAL', A)],
+      critical: 1,
+      shown: [`[CRITICAL] ${A}: m`]
+    },
+    {
+      caso: 'critical',
+      alerts: [alert('critical', A)],
+      critical: 1,
+      shown: [`[critical] ${A}: m`]
+    },
+    {
+      caso: 'WARNING A, WARNING B, CRITICAL C',
+      alerts: [alert('WARNING', A), alert('WARNING', B), alert('CRITICAL', C)],
+      critical: 1,
+      shown: [`[CRITICAL] ${C}: m`, `[WARNING] ${A}: m`]
+    },
+    {
+      caso: 'CRITICAL A, WARNING B, CRITICAL C',
+      alerts: [alert('CRITICAL', A), alert('WARNING', B), alert('CRITICAL', C)],
+      critical: 2,
+      shown: [`[CRITICAL] ${A}: m`, `[CRITICAL] ${C}: m`]
+    }
+  ])('$caso', ({ alerts, critical, shown }) => {
+    const d = buildDigest({
+      serverId: 's1',
+      serverLabel: 'prod01',
+      bucketStart: new Date(2026, 10, 12, 14),
+      bucketEnd: new Date(2026, 10, 12, 15),
+      snapshots: [snap({})],
+      aggregates: agg(20),
+      alerts,
+      incidents: [],
+      baseline: null
+    })
+    expect(d.features.criticalAlerts).toBe(critical)
+    expect(d.anomalyFlags).toEqual(critical > 0 ? ['critical_alert'] : [])
+    // 2 punti una volta sola per i critici, 1 per i soli avvisi
+    expect(d.anomalyScore).toBe(critical > 0 ? 2 : alerts.length > 0 ? 1 : 0)
+    if (shown.length === 0) expect(d.text).not.toContain('alerts (')
+    else expect(d.text).toContain(`alerts (${alerts.length}): ${shown.join(' | ')}`)
+  })
+})

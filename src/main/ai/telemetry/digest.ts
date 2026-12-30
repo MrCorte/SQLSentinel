@@ -146,6 +146,11 @@ export function computeWaitDeltas(
     }))
 }
 
+/** La gravità salvata è 'CRITICAL' (AlertSeverity): il confronto ignora le maiuscole. */
+function isCritical(a: DigestAlert): boolean {
+  return a.severity.toLowerCase() === 'critical'
+}
+
 export function extractFeatures(
   snapshots: ServerMetrics[],
   agg: BucketAggregates,
@@ -195,7 +200,7 @@ export function extractFeatures(
     restartDetected,
     topQuery: q ? { avgCpuMs: Math.round(q.avgCpuTimeMs), executions: q.executionCount } : null,
     alertCount: alerts.length,
-    criticalAlerts: alerts.filter((a) => a.severity === 'critical').length,
+    criticalAlerts: alerts.filter(isCritical).length,
     incidentCount: incidents.length
   }
 }
@@ -342,7 +347,7 @@ export function renderDigestText(
   if (alerts.length > 0) {
     const shown = alerts
       .slice()
-      .sort((a, b) => (a.severity === 'critical' ? -1 : 0) - (b.severity === 'critical' ? -1 : 0))
+      .sort((a, b) => Number(isCritical(b)) - Number(isCritical(a)))
       .slice(0, 2)
       .map((a) => `[${u(a.severity, 20)}] ${u(a.category, 40)}: ${u(a.message, 120)}`)
     parts.push(`alerts (${alerts.length}): ${shown.join(' | ')}`)

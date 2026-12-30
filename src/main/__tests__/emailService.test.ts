@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // --- Mock nodemailer ---
 const mockSendMail = vi.fn().mockResolvedValue({ messageId: 'test-id' })
@@ -102,6 +102,122 @@ describe('sendAlertEmail', () => {
     __resetEmailDedupForTests()
     await sendAlertEmail({ ...testAlert, severity: 'WARNING' })
     expect(mockSendMail).toHaveBeenCalledOnce()
+  })
+})
+
+describe('sendAlertEmail: email rimandata alla scadenza del limite', () => {
+  // Stesso oggetto che il worker tiene in memoria: conferma e risoluzione
+  // impostano acknowledgedAt su di esso.
+  function offlineAlert(dbs: string) {
+    return {
+      id: dbs,
+      serverId: '10.0.0.1:1433',
+      category: 'database_offline' as const,
+      severity: 'CRITICAL' as const,
+      message: `DB offline: ${dbs}`,
+      detectedAt: new Date(),
+      acknowledgedAt: null as Date | null
+    }
+  }
+
+  const at = (time: string) =>
+    vi.advanceTimersByTimeAsync(new Date(`2026-03-24T${time}:00Z`).getTime() - Date.now())
+
+  const sentHtml = (i: number): string => mockSendMail.mock.calls[i][0].html
+
+  let send: (alert: ReturnType<typeof offlineAlert>) => Promise<void>
+
+  // Alle 10:00 parte la prima email, `DB offline: A`.
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    vi.resetModules()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-03-24T10:00:00Z'))
+    mockSendMail.mockResolvedValue({ messageId: 'ok' })
+    mockGetEmailSettings.mockResolvedValue(makeSettings())
+    const service = await import('../emailService')
+    service.__resetEmailDedupForTests()
+    send = service.sendAlertEmail
+    await send(offlineAlert('A'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('nessun altro allarme: alle 10:15 non parte nulla', async () => {
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+  })
+
+  it('allarme fermato e ancora aperto: parte alle 10:15 con la sua ora', async () => {
+    await at('10:05')
+    const alert = offlineAlert('A, B')
+    await send(alert)
+    await at('10:14')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+    await at('10:15')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    expect(sentHtml(1)).toContain('DB offline: A, B\n')
+    expect(sentHtml(1)).toContain(alert.detectedAt.toLocaleString('en-US'))
+  })
+
+  it("due allarmi fermati: parte solo l'ultimo", async () => {
+    await at('10:05')
+    const first = offlineAlert('A, B')
+    await send(first)
+    await at('10:08')
+    // Il worker risolve il vecchio quando emette quello con l'elenco completo.
+    first.acknowledgedAt = new Date()
+    await send(offlineAlert('A, B, C'))
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    expect(sentHtml(1)).toContain('DB offline: A, B, C\n')
+  })
+
+  it('allarme risolto alle 10:10: non parte nulla', async () => {
+    await at('10:05')
+    const alert = offlineAlert('A, B')
+    await send(alert)
+    await at('10:10')
+    alert.acknowledgedAt = new Date()
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+  })
+
+  it('allarme confermato alle 10:10 e non riemesso: non parte nulla', async () => {
+    await at('10:05')
+    const alert = offlineAlert('A, B')
+    await send(alert)
+    await at('10:10')
+    alert.acknowledgedAt = new Date()
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(1)
+  })
+
+  it('confermato e riemesso alle 10:11: parte quello delle 10:11', async () => {
+    await at('10:05')
+    const first = offlineAlert('A, B')
+    await send(first)
+    await at('10:10')
+    first.acknowledgedAt = new Date()
+    await at('10:11')
+    const again = offlineAlert('A, B')
+    await send(again)
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    expect(sentHtml(1)).toContain(again.detectedAt.toLocaleString('en-US'))
+  })
+
+  it("dopo l'email rimandata il limite riparte", async () => {
+    await at('10:05')
+    await send(offlineAlert('A, B'))
+    await at('10:20')
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    await send(offlineAlert('A, B, C'))
+    expect(mockSendMail).toHaveBeenCalledTimes(2)
+    await at('10:30')
+    expect(mockSendMail).toHaveBeenCalledTimes(3)
   })
 })
 

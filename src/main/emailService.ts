@@ -2,24 +2,48 @@ import nodemailer from 'nodemailer'
 import type { Alert, IpcResult } from './ipc/types'
 import { getEmailSettings } from './store/sqlserver/emailSettingsRepository'
 import type { EmailSettings } from './store/sqlserver/emailSettingsRepository'
+import { createLogger } from './utils/logger'
+const log = createLogger('email')
 
 // ---------------------------------------------------------------------------
 // Dedup — 15 min per (serverId, category, severity) triple
 // ---------------------------------------------------------------------------
 
+const EMAIL_LIMIT_MS = 15 * 60_000
 const emailDedup = new Map<string, number>()
+// L'ultimo allarme fermato dal limite, in attesa della scadenza.
+const deferred = new Map<string, { alert: Alert; timer: ReturnType<typeof setTimeout> }>()
 
 export function __resetEmailDedupForTests(): void {
   emailDedup.clear()
+  for (const key of [...deferred.keys()]) cancelDeferred(key)
 }
 
 function dedupKey(serverId: string, category: string, severity: string): string {
   return `${serverId}::${category}::${severity}`
 }
 
-function canSendEmail(key: string): boolean {
-  const last = emailDedup.get(key) ?? 0
-  return Date.now() - last >= 15 * 60_000
+/** Millisecondi che mancano alla scadenza del limite (<= 0: si può inviare). */
+function limitRemaining(key: string): number {
+  return (emailDedup.get(key) ?? 0) + EMAIL_LIMIT_MS - Date.now()
+}
+
+function cancelDeferred(key: string): void {
+  clearTimeout(deferred.get(key)?.timer)
+  deferred.delete(key)
+}
+
+function deferEmail(key: string, alert: Alert): void {
+  cancelDeferred(key)
+  const timer = setTimeout(() => {
+    deferred.delete(key)
+    // Confermato o risolto nel frattempo: non si invia.
+    if (alert.acknowledgedAt) return
+    sendAlertEmail(alert).catch((err) =>
+      log.error('Deferred email error:', err instanceof Error ? err.message : String(err))
+    )
+  }, limitRemaining(key))
+  deferred.set(key, { alert, timer })
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +150,11 @@ export async function sendAlertEmail(alert: Alert): Promise<void> {
   if (!settings.emailEnabled || !settings.smtpHost) return
   if (settings.emailRecipients.length === 0) return
   const key = dedupKey(alert.serverId, alert.category, alert.severity)
-  if (!canSendEmail(key)) return
+  if (limitRemaining(key) > 0) {
+    deferEmail(key, alert)
+    return
+  }
+  cancelDeferred(key)
   const { subject, html } = buildContent(
     alert.serverId,
     alert.category,

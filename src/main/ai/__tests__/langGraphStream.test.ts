@@ -187,6 +187,29 @@ describe('langGraphStream', () => {
       expect(mockProviderStream.mock.calls[0][0].tools).toEqual([])
     })
 
+    it('withholds fix tools when the question names the selected server together with another one', async () => {
+      await langGraphStream('confronta srv1 e srv2: chi blocca?', [], () => {}, {
+        targetServerId: 'id-1'
+      })
+      const request = mockProviderStream.mock.calls[0][0]
+      // Both servers are in the context, so a session id could come from either one
+      expect(request.systemPrompt).toContain('srv1.corp:1433')
+      expect(request.systemPrompt).toContain('srv2.corp:1433')
+      expect(buildServerActionTools).not.toHaveBeenCalled()
+      expect(request.tools).toEqual([])
+      expect(request.systemPrompt).toContain('Remediation tools are NOT available')
+    })
+
+    it('withholds fix tools when two instances share the named host', async () => {
+      vi.mocked(serverStore.getAllStripped).mockReturnValue([
+        { id: 'a', host: 'srv1.corp', port: 1433 },
+        { id: 'b', host: 'srv1.corp', port: 1434 }
+      ] as never)
+      await langGraphStream('perché srv1 è bloccato?', [], () => {}, { targetServerId: 'a' })
+      expect(buildServerActionTools).not.toHaveBeenCalled()
+      expect(mockProviderStream.mock.calls[0][0].tools).toEqual([])
+    })
+
     it('keeps fix tools when the question is about the selected server', async () => {
       await langGraphStream('perché srv2 è lento?', [], () => {}, { targetServerId: 'id-2' })
       expect(buildServerActionTools).toHaveBeenCalledWith('id-2', expect.any(Function))

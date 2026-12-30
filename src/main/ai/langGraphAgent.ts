@@ -86,12 +86,13 @@ interface RequestScope {
 }
 
 const ACTION_TARGET_MISMATCH_PROMPT = `
-Remediation tools are NOT available in this answer: the question is about a server other than the one selected in the app, and fixes can only run on the selected server. Do not propose fixes; if a fix is needed, tell the user to select that server first and ask again.`
+Remediation tools are NOT available in this answer: the question involves a server other than the one selected in the app, and fixes can only run on the selected server. Do not propose fixes; if a fix is needed, tell the user to select the server to fix and ask again about that server only, without naming other servers.`
 
 /**
- * True when the question names one or more servers and none of them is the
- * selected one. Used to keep approval-gated fix tools (bound to the selected
- * server) away from a diagnosis built on another server's data.
+ * True when the question names at least one server that is not the selected one,
+ * even if it names the selected one too. Used to keep approval-gated fix tools
+ * (bound to the selected server) away from a context that holds another server's
+ * data: a session id read from server B must never become a kill on server A.
  */
 export function questionTargetsOtherServers(question: string, targetServerId: string): boolean {
   let all: StoredServer[]
@@ -101,7 +102,7 @@ export function questionTargetsOtherServers(question: string, targetServerId: st
     return false
   }
   const mentioned = matchServers(question, all)
-  return mentioned.length > 0 && !mentioned.some((s) => s.id === targetServerId)
+  return mentioned.some((s) => s.id !== targetServerId)
 }
 
 function buildRequestScope(question: string, targetServerId?: string): RequestScope {
@@ -617,9 +618,9 @@ export async function langGraphStream(
   // Remediation fix tools are offered only when the master kill switch is on
   // AND a target server is selected (so an approved fix has a server to run on).
   // The fix tools are always bound to the SELECTED server, while the context is
-  // scoped to the servers named in the question. If the question names other
-  // servers but not the selected one, the diagnosis would come from server B and
-  // the fix would run on server A — so fix tools are withheld for that turn.
+  // scoped to the servers named in the question. If the question names any other
+  // server, the diagnosis may come from server B while the fix would run on
+  // server A — so fix tools are withheld for that turn.
   const actionsRequested =
     !!options?.targetServerId && (await getRawSetting('ai_agent_actions_enabled')) !== 'false'
   const actionsTargetMismatch =

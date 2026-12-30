@@ -2,24 +2,77 @@ import nodemailer from 'nodemailer'
 import type { Alert, IpcResult } from './ipc/types'
 import { getEmailSettings } from './store/sqlserver/emailSettingsRepository'
 import type { EmailSettings } from './store/sqlserver/emailSettingsRepository'
+import { getStatus, serviceApi } from './serviceClient'
+import { createLogger } from './utils/logger'
+const log = createLogger('email')
 
 // ---------------------------------------------------------------------------
 // Dedup — 15 min per (serverId, category, severity) triple
 // ---------------------------------------------------------------------------
 
+const EMAIL_LIMIT_MS = 15 * 60_000
 const emailDedup = new Map<string, number>()
+// L'ultimo allarme fermato dal limite, in attesa della scadenza.
+const deferred = new Map<string, { alert: Alert; timer: ReturnType<typeof setTimeout> }>()
 
 export function __resetEmailDedupForTests(): void {
   emailDedup.clear()
+  for (const key of [...deferred.keys()]) cancelDeferred(key)
 }
 
 function dedupKey(serverId: string, category: string, severity: string): string {
   return `${serverId}::${category}::${severity}`
 }
 
-function canSendEmail(key: string): boolean {
-  const last = emailDedup.get(key) ?? 0
-  return Date.now() - last >= 15 * 60_000
+/** Millisecondi che mancano alla scadenza del limite (<= 0: si può inviare). */
+function limitRemaining(key: string): number {
+  return (emailDedup.get(key) ?? 0) + EMAIL_LIMIT_MS - Date.now()
+}
+
+function cancelDeferred(key: string): void {
+  clearTimeout(deferred.get(key)?.timer)
+  deferred.delete(key)
+}
+
+/**
+ * Con il Windows Service connesso il worker in-app è fermo e il suo oggetto non
+ * viene più aggiornato: conferme e risoluzioni le vede il service.
+ */
+async function isStillOpen(alert: Alert): Promise<boolean> {
+  if (alert.acknowledgedAt) return false
+  if (getStatus() !== 'connected') return true
+  try {
+    const res = (await serviceApi.getAlerts()) as IpcResult<Alert[]>
+    if (!res.ok) return true
+    const same = res.data.find((a) => a.id === alert.id)
+    if (same) return !same.acknowledgedAt
+    // Id sconosciuto al service: vale il suo allarme aperto per lo stesso problema.
+    return res.data.some(
+      (a) =>
+        !a.acknowledgedAt &&
+        a.serverId === alert.serverId &&
+        a.category === alert.category &&
+        a.severity === alert.severity &&
+        a.dedupTag === alert.dedupTag
+    )
+  } catch (err) {
+    log.warn('Alerts from service unavailable:', err instanceof Error ? err.message : String(err))
+    return true
+  }
+}
+
+function deferEmail(key: string, alert: Alert): void {
+  cancelDeferred(key)
+  const timer = setTimeout(() => {
+    deferred.delete(key)
+    // Confermato o risolto nel frattempo: non si invia.
+    isStillOpen(alert)
+      .then((open) => (open ? sendAlertEmail(alert) : undefined))
+      .catch((err) =>
+        log.error('Deferred email error:', err instanceof Error ? err.message : String(err))
+      )
+  }, limitRemaining(key))
+  deferred.set(key, { alert, timer })
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +179,11 @@ export async function sendAlertEmail(alert: Alert): Promise<void> {
   if (!settings.emailEnabled || !settings.smtpHost) return
   if (settings.emailRecipients.length === 0) return
   const key = dedupKey(alert.serverId, alert.category, alert.severity)
-  if (!canSendEmail(key)) return
+  if (limitRemaining(key) > 0) {
+    deferEmail(key, alert)
+    return
+  }
+  cancelDeferred(key)
   const { subject, html } = buildContent(
     alert.serverId,
     alert.category,
@@ -134,8 +191,18 @@ export async function sendAlertEmail(alert: Alert): Promise<void> {
     alert.message,
     alert.detectedAt.getTime()
   )
-  await sendEmail(settings, settings.emailRecipients, subject, html)
+  // Il limite si occupa prima dell'invio: con SMTP lento un altro allarme non deve passare.
+  const previous = emailDedup.get(key) ?? 0
   emailDedup.set(key, Date.now())
+  try {
+    await sendEmail(settings, settings.emailRecipients, subject, html)
+  } catch (err) {
+    emailDedup.set(key, previous)
+    // Chi è stato fermato durante l'invio fallito non deve aspettare: il limite è libero.
+    const pending = deferred.get(key)
+    if (pending) deferEmail(key, pending.alert)
+    throw err
+  }
 }
 
 export async function sendTestEmail(): Promise<IpcResult<null>> {

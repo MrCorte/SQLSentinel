@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer'
 import type { Alert, IpcResult } from './ipc/types'
 import { getEmailSettings } from './store/sqlserver/emailSettingsRepository'
 import type { EmailSettings } from './store/sqlserver/emailSettingsRepository'
+import { getStatus, serviceApi } from './serviceClient'
 import { createLogger } from './utils/logger'
 const log = createLogger('email')
 
@@ -33,15 +34,43 @@ function cancelDeferred(key: string): void {
   deferred.delete(key)
 }
 
+/**
+ * Con il Windows Service connesso il worker in-app è fermo e il suo oggetto non
+ * viene più aggiornato: conferme e risoluzioni le vede il service.
+ */
+async function isStillOpen(alert: Alert): Promise<boolean> {
+  if (alert.acknowledgedAt) return false
+  if (getStatus() !== 'connected') return true
+  try {
+    const res = (await serviceApi.getAlerts()) as IpcResult<Alert[]>
+    if (!res.ok) return true
+    const same = res.data.find((a) => a.id === alert.id)
+    if (same) return !same.acknowledgedAt
+    // Id sconosciuto al service: vale il suo allarme aperto per lo stesso problema.
+    return res.data.some(
+      (a) =>
+        !a.acknowledgedAt &&
+        a.serverId === alert.serverId &&
+        a.category === alert.category &&
+        a.severity === alert.severity &&
+        a.dedupTag === alert.dedupTag
+    )
+  } catch (err) {
+    log.warn('Alerts from service unavailable:', err instanceof Error ? err.message : String(err))
+    return true
+  }
+}
+
 function deferEmail(key: string, alert: Alert): void {
   cancelDeferred(key)
   const timer = setTimeout(() => {
     deferred.delete(key)
     // Confermato o risolto nel frattempo: non si invia.
-    if (alert.acknowledgedAt) return
-    sendAlertEmail(alert).catch((err) =>
-      log.error('Deferred email error:', err instanceof Error ? err.message : String(err))
-    )
+    isStillOpen(alert)
+      .then((open) => (open ? sendAlertEmail(alert) : undefined))
+      .catch((err) =>
+        log.error('Deferred email error:', err instanceof Error ? err.message : String(err))
+      )
   }, limitRemaining(key))
   deferred.set(key, { alert, timer })
 }

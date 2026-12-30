@@ -1,6 +1,8 @@
 import type { AiStreamEvent } from '../ipc/types'
 import * as serverStore from '../store/sqlserver/serverRepository'
-import * as metricsRepository from '../store/sqlserver/metricsRepository'
+import type { StoredServer } from '../store/sqlserver/serverRepository'
+import { loadLatestSnapshots, type LatestSnapshots } from './liveSnapshot'
+import { neutralizeUntrusted } from './promptSafety'
 import { getAlerts } from '../metricsWorker'
 import { searchFts, semanticSearch, warmupEmbedder } from '../store/sqlserver/knowledgeRepository'
 import { findSimilar as findSimilarFeedback } from './feedbackIndex'
@@ -18,6 +20,7 @@ import { createLogger } from '../utils/logger'
 import { buildServerActionTools } from './actionTools'
 import { toolDefinitionFromDynamicTool } from '../incidents/incidentAgent'
 import { getRawSetting } from '../store/sqlserver/settingsRepository'
+import { retrieveTelemetry, matchServers, type TelemetryRetrieval } from './telemetry/telemetryRetrieval'
 
 const log = createLogger('ai')
 
@@ -31,6 +34,7 @@ Rules:
 - T-SQL queries come ONLY from PREDEFINED_QUERY, KNOWLEDGE, or PAST_EXAMPLES blocks. Copy them VERBATIM. Never invent or modify queries.
 - PAST_EXAMPLES are real past answers the user marked as helpful — prefer them when the current question is very similar.
 - TARGET_SCHEMA (when present) lists the actual tables/views on the connected server. NEVER invent table or column names — use only what TARGET_SCHEMA shows. If a needed object isn't listed, say so.
+- TELEMETRY_HISTORY (when present) holds hourly digests computed from this app's stored monitoring snapshots, alerts and incidents, plus the server's usual behaviour and similar past episodes. Use it for any question about the past, trends, "is this normal?" or recurrences. Quote time windows and numbers exactly as written; never invent metrics for hours that are not listed. When a similar past episode has a root cause, mention it as a likely lead.
 - WAIT_STATS_REFERENCE (when present) is the authoritative explanation for any wait_type mentioned. Use it for diagnosis.
 - SELECT-only. No DML (INSERT/UPDATE/DELETE/DROP/EXEC).
 - If no relevant query exists in the context, say so in one sentence.
@@ -72,67 +76,144 @@ export interface AgentHistory {
 // Tool implementations (standalone — no side-effects, no module-level state)
 // ---------------------------------------------------------------------------
 
-async function getServerMetricsImpl(): Promise<string> {
-  const servers = serverStore.getAllStripped()
-  const ids = servers.map((s) => s.id)
-  const bulk = await metricsRepository.findLastNBulk(ids, 1)
-  const result = servers.map((s) => {
-    const snaps = bulk[s.id]
-    const snap = snaps && snaps.length > 0 ? snaps[0] : undefined
+// Contesto per-richiesta: scope (quali server) + UNA lettura degli ultimi
+// snapshot, condivisa da get_server_metrics e get_slow_queries.
+interface RequestScope {
+  all: StoredServer[]
+  /** Server in scope: nominati nella domanda > server selezionato. [] = fleet. */
+  scoped: StoredServer[]
+  latest: Promise<LatestSnapshots>
+}
+
+const ACTION_TARGET_MISMATCH_PROMPT = `
+Remediation tools are NOT available in this answer: the question is about a server other than the one selected in the app, and fixes can only run on the selected server. Do not propose fixes; if a fix is needed, tell the user to select that server first and ask again.`
+
+/**
+ * True when the question names one or more servers and none of them is the
+ * selected one. Used to keep approval-gated fix tools (bound to the selected
+ * server) away from a diagnosis built on another server's data.
+ */
+export function questionTargetsOtherServers(question: string, targetServerId: string): boolean {
+  let all: StoredServer[]
+  try {
+    all = serverStore.getAllStripped()
+  } catch {
+    return false
+  }
+  const mentioned = matchServers(question, all)
+  return mentioned.length > 0 && !mentioned.some((s) => s.id === targetServerId)
+}
+
+function buildRequestScope(question: string, targetServerId?: string): RequestScope {
+  const all = serverStore.getAllStripped()
+  const mentioned = matchServers(question, all)
+  const scoped =
+    mentioned.length > 0 ? mentioned : targetServerId ? all.filter((s) => s.id === targetServerId) : []
+  const target = scoped.length > 0 ? scoped : all
+  const latest = loadLatestSnapshots(target)
+  // Evita "unhandled rejection" se nessun tool arriva ad attendere la promise
+  latest.catch(() => undefined)
+  return { all, scoped, latest }
+}
+
+function serverLabelOf(s: StoredServer): string {
+  return `${s.host ?? s.ip}:${s.port}`
+}
+
+// Sotto questa soglia la fleet è piccola: elencare tutti i server costa poco.
+const FLEET_LIST_ALL_MAX = 3
+const FLEET_INTERESTING_MAX = 10
+
+async function getServerMetricsImpl(scope: RequestScope): Promise<string> {
+  const { byId } = await scope.latest
+  const target = scope.scoped.length > 0 ? scope.scoped : scope.all
+  const rows = target.map((s) => {
+    const snap = byId.get(s.id)
     return {
-      server: `${s.host ?? s.ip}:${s.port}`,
+      server: serverLabelOf(s),
       unreachable: s.unreachable ?? false,
       cpu: snap?.instanceInfo.cpuUsagePercent ?? null,
       memUsedMb: snap?.instanceInfo.memoryUsedMb ?? null,
       memTargetMb: snap?.instanceInfo.memoryTargetMb ?? null,
       blockingSessions: snap?.activeSessions.filter((se) => se.blockingSessionId > 0).length ?? 0,
-      offlineDbs: snap?.databases.filter((d) => d.stateDesc !== 'ONLINE').map((d) => d.name) ?? []
+      offlineDbs:
+        snap?.databases
+          .filter((d) => d.stateDesc !== 'ONLINE')
+          .map((d) => neutralizeUntrusted(d.name, 80)) ?? []
     }
   })
-  return JSON.stringify(result)
+  if (scope.scoped.length > 0 || rows.length <= FLEET_LIST_ALL_MAX) return JSON.stringify(rows)
+
+  // Fleet-wide: solo i server "interessanti" + una riga di riepilogo. Mandare
+  // 40 server sani a ogni domanda costa secondi di prefill e non aggiunge nulla.
+  const interesting = rows.filter(
+    (r) => r.unreachable || (r.cpu ?? 0) >= 70 || r.blockingSessions > 0 || r.offlineDbs.length > 0
+  )
+  const out: unknown[] = interesting.slice(0, FLEET_INTERESTING_MAX)
+  const maxCpu = Math.max(0, ...rows.map((r) => r.cpu ?? 0))
+  out.push({
+    fleetSummary: `${rows.length} servers monitored; ${rows.length - interesting.length} healthy (not listed); max CPU ${Math.round(maxCpu)}%${
+      interesting.length > FLEET_INTERESTING_MAX ? `; ${interesting.length - FLEET_INTERESTING_MAX} more with issues not listed` : ''
+    }`
+  })
+  return JSON.stringify(out)
 }
 
-async function getRecentAlertsImpl(): Promise<string> {
+async function getRecentAlertsImpl(scope: RequestScope): Promise<string> {
   const cutoff = Date.now() - 86400000
+  // dbo.alerts / worker usano la chiave "host:port", non l'UUID del registry
+  const keys =
+    scope.scoped.length > 0
+      ? new Set(scope.scoped.flatMap((s) => [`${s.host}:${s.port}`, s.ip ? `${s.ip}:${s.port}` : '']))
+      : null
   const alerts = getAlerts()
     .filter((a) => new Date(a.detectedAt).getTime() >= cutoff)
-    .slice(-20)
+    .filter((a) => !keys || keys.has(a.serverId))
+    .slice(-(keys ? 20 : 12))
     .map((a) => ({
       server: a.serverId,
       category: a.category,
       severity: a.severity,
-      message: a.message,
+      message: neutralizeUntrusted(a.message, 300),
       at: new Date(a.detectedAt).toISOString()
     }))
   return JSON.stringify(alerts)
 }
 
-async function getSlowQueriesImpl(): Promise<string> {
-  const servers = serverStore.getAllStripped()
-  const ids = servers.map((s) => s.id)
-  const bulk = await metricsRepository.findLastNBulk(ids, 1)
-  const queries = Object.entries(bulk).flatMap(([serverId, snaps]) => {
-    const snap = snaps && snaps.length > 0 ? snaps[0] : undefined
-    const srv = servers.find((s) => s.id === serverId)
-    const label = srv ? `${srv.host ?? srv.ip}:${srv.port}` : serverId
-    return (snap?.topQueries ?? []).map((q) => ({
-      server: label,
-      queryText: q.queryText.slice(0, 150),
+// Le top query servono solo per domande di performance (o quando il server in
+// scope è sotto carico): per "dammi la query del blocking" sono rumore.
+const PERF_QUESTION_RE =
+  /\b(lent[aeio]|slow\w*|performance|prestazion\w*|cpu|tuning|ottimizz\w*|optimi[sz]\w*|elapsed|durata|carico|load|pesant[ei]|heavy|expensive|costos[ae]|logical reads|letture)\b|\btop\s+quer/i
+
+export function wantsSlowQueries(question: string): boolean {
+  return PERF_QUESTION_RE.test(question)
+}
+
+async function getSlowQueriesImpl(scope: RequestScope, question: string): Promise<string> {
+  const { byId } = await scope.latest
+  const target = scope.scoped.length > 0 ? scope.scoped : scope.all
+  const underLoad = scope.scoped.some((s) => (byId.get(s.id)?.instanceInfo.cpuUsagePercent ?? 0) >= 70)
+  if (!wantsSlowQueries(question) && !underLoad) return '[]'
+  const queries = target.flatMap((s) =>
+    (byId.get(s.id)?.topQueries ?? []).map((q) => ({
+      server: serverLabelOf(s),
+      // Il testo delle query è controllato da chiunque abbia un login sul server
+      queryText: neutralizeUntrusted(q.queryText, 150),
       executionCount: q.executionCount,
       totalElapsedTimeMs: q.totalElapsedTimeMs,
       avgCpuTimeMs: q.avgCpuTimeMs
     }))
-  })
+  )
   queries.sort((a, b) => b.totalElapsedTimeMs - a.totalElapsedTimeMs)
-  return JSON.stringify(queries.slice(0, 10))
+  return JSON.stringify(queries.slice(0, scope.scoped.length > 0 ? 10 : 5))
 }
 
-async function getServerNotesImpl(): Promise<string> {
+async function getServerNotesImpl(scope: RequestScope): Promise<string> {
+  const target = scope.scoped.length > 0 ? scope.scoped : scope.all
   return JSON.stringify(
-    serverStore
-      .getAllStripped()
+    target
       .filter((s) => s.notes)
-      .map((s) => ({ host: s.host ?? s.ip, notes: s.notes }))
+      .map((s) => ({ host: s.host ?? s.ip, notes: neutralizeUntrusted(s.notes ?? '', 500) }))
   )
 }
 
@@ -535,8 +616,15 @@ export async function langGraphStream(
 ): Promise<void> {
   // Remediation fix tools are offered only when the master kill switch is on
   // AND a target server is selected (so an approved fix has a server to run on).
-  const actionsEnabled =
+  // The fix tools are always bound to the SELECTED server, while the context is
+  // scoped to the servers named in the question. If the question names other
+  // servers but not the selected one, the diagnosis would come from server B and
+  // the fix would run on server A — so fix tools are withheld for that turn.
+  const actionsRequested =
     !!options?.targetServerId && (await getRawSetting('ai_agent_actions_enabled')) !== 'false'
+  const actionsTargetMismatch =
+    actionsRequested && questionTargetsOtherServers(question, options!.targetServerId!)
+  const actionsEnabled = actionsRequested && !actionsTargetMismatch
 
   // Fast path: same question answered <10 min ago → replay the cached text.
   // Skipped when there's chat history (the question may depend on prior turns)
@@ -586,6 +674,7 @@ export async function langGraphStream(
     // Step 1 — call tools in parallel; partial failures return empty results so the LLM
     // still gets useful context from the tools that succeeded
     const targetServerId = options?.targetServerId
+    const scope = buildRequestScope(question, targetServerId)
     const schemaPromise = targetServerId
       ? invokeWithEvent(
           'get_target_schema',
@@ -595,25 +684,44 @@ export async function langGraphStream(
         )
       : Promise.resolve('')
 
-    const [metricsResult, alertsResult, knowledgeResult, slowQueriesResult, notesResult, pastExamplesResult, schemaResult] =
+    const emptyTelemetry: TelemetryRetrieval = {
+      block: '',
+      display: '',
+      temporal: false,
+      windowDigests: 0,
+      anomalous: 0,
+      precedents: []
+    }
+    const [metricsResult, alertsResult, knowledgeResult, slowQueriesResult, notesResult, pastExamplesResult, schemaResult, telemetryResult] =
       await Promise.allSettled([
-        invokeWithEvent('get_server_metrics', getServerMetricsImpl, onEvent),
-        invokeWithEvent('get_recent_alerts', getRecentAlertsImpl, onEvent),
+        invokeWithEvent('get_server_metrics', () => getServerMetricsImpl(scope), onEvent),
+        invokeWithEvent('get_recent_alerts', () => getRecentAlertsImpl(scope), onEvent),
         invokeWithEvent(
           'knowledge_retrieval',
           () => knowledgeRetrievalImpl(question),
           onEvent,
           (r) => r.display
         ),
-        invokeWithEvent('get_slow_queries', getSlowQueriesImpl, onEvent),
-        invokeWithEvent('get_server_notes', getServerNotesImpl, onEvent),
+        invokeWithEvent(
+          'get_slow_queries',
+          () => getSlowQueriesImpl(scope, question),
+          onEvent,
+          (r) => (r === '[]' ? '(skipped: not a performance question)' : r)
+        ),
+        invokeWithEvent('get_server_notes', () => getServerNotesImpl(scope), onEvent),
         invokeWithEvent(
           'past_examples',
           () => pastExamplesImpl(question),
           onEvent,
           (r) => r.display
         ),
-        schemaPromise
+        schemaPromise,
+        invokeWithEvent(
+          'telemetry_history',
+          () => retrieveTelemetry(question, targetServerId),
+          onEvent,
+          (r) => r.display
+        )
       ])
     const metrics      = metricsResult.status      === 'fulfilled' ? metricsResult.value      : '[]'
     const alerts       = alertsResult.status       === 'fulfilled' ? alertsResult.value       : '[]'
@@ -622,6 +730,7 @@ export async function langGraphStream(
     const notes        = notesResult.status        === 'fulfilled' ? notesResult.value        : '[]'
     const pastExamples = pastExamplesResult.status === 'fulfilled' ? pastExamplesResult.value : { display: '', examples: [] as PastExamplesResult['examples'] }
     const targetSchema = schemaResult.status       === 'fulfilled' ? schemaResult.value       : ''
+    const telemetry    = telemetryResult.status    === 'fulfilled' ? telemetryResult.value    : emptyTelemetry
 
     if (controller.signal.aborted) {
       onEvent({ type: 'error', message: 'Cancelled' })
@@ -657,6 +766,14 @@ export async function langGraphStream(
       contextParts.push(`<<SERVER_NOTES>>\n${notes}\n<<END_SERVER_NOTES>>`)
     }
 
+    // Storico della telemetria: se la domanda è "temporale" (ieri, stanotte,
+    // è normale?, è già successo?) va vicino alla fine — priorità alta sotto
+    // pressione di budget; altrimenti resta contesto di sfondo.
+    const telemetryBlock = telemetry.block
+      ? `<<TELEMETRY_HISTORY>>\n${telemetry.block}\n<<END_TELEMETRY_HISTORY>>`
+      : ''
+    if (telemetryBlock && !telemetry.temporal) contextParts.push(telemetryBlock)
+
     if (targetSchema && targetSchema.length > 0) {
       contextParts.push(
         `<<TARGET_SCHEMA>>\nObjects available on the currently selected server (use only these table/view names — do not invent):\n${targetSchema.slice(0, 2500)}\n<<END_TARGET_SCHEMA>>`
@@ -673,6 +790,8 @@ export async function langGraphStream(
         contextParts.push(`<<WAIT_STATS_REFERENCE>>\n${block}\n<<END_WAIT_STATS_REFERENCE>>`)
       }
     }
+
+    if (telemetryBlock && telemetry.temporal) contextParts.push(telemetryBlock)
 
     if (knowledge.fused.length > 0) {
       const knowledgeBlock = knowledge.fused
@@ -734,7 +853,9 @@ export async function langGraphStream(
         : []
     const toolDefs: ToolDefinition[] = actionTools.map(toolDefinitionFromDynamicTool)
     const actionToolMap = new Map(actionTools.map((t) => [t.name, t]))
-    const systemPrompt = `${SYSTEM_PROMPT}${actionsEnabled ? ACTION_MODE_PROMPT : ''}\n\nContext:\n${guardedContext}`
+    const systemPrompt = `${SYSTEM_PROMPT}${actionsEnabled ? ACTION_MODE_PROMPT : ''}${
+      actionsTargetMismatch ? ACTION_TARGET_MISMATCH_PROMPT : ''
+    }\n\nContext:\n${guardedContext}`
 
     await provider.stream({
       systemPrompt,

@@ -38,6 +38,7 @@ import {
   importKnowledgeIfEmpty
 } from './store/sqlserver/knowledgeRepository'
 import { preWarm as preWarmFeedbackIndex } from './ai/feedbackIndex'
+import { startDigestJob, stopDigestJob } from './ai/telemetry/digestJob'
 import { reloadDynamicTsqlMap } from './ai/langGraphAgent'
 import { safeError as redactError } from './utils/safeLog'
 import { createLogger } from './utils/logger'
@@ -409,6 +410,9 @@ app.whenReady().then(async () => {
   // — best-effort: they depend on SQL Server storage being configured.
   preWarmFeedbackIndex().catch((err) => log.warn('[main] preWarmFeedbackIndex:', err))
   reloadDynamicTsqlMap().catch((err) => log.warn('[main] reloadDynamicTsqlMap:', err))
+  // Observability RAG — rollup orario degli snapshot in digest interrogabili
+  // dall'assistente (backfill 7 giorni, poi incrementale ogni 10 minuti).
+  startDigestJob()
 
   setPushHandler((channel, data) => {
     BrowserWindow.getAllWindows().forEach((w) => {
@@ -533,6 +537,7 @@ app.whenReady().then(async () => {
 })
 
 function cleanupResources(): void {
+  stopDigestJob()
   if (healthCheckIntervalId !== null) {
     clearInterval(healthCheckIntervalId)
     healthCheckIntervalId = null

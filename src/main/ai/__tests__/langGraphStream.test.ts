@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockProviderStream = vi.fn()
 const mockProviderHealth = vi.fn(async () => true)
@@ -17,7 +17,10 @@ vi.mock('../../store/sqlserver/serverRepository', () => ({
 vi.mock('../../store/sqlserver/metricsRepository', () => ({
   findLastNBulk: vi.fn(async () => ({}))
 }))
-vi.mock('../../metricsWorker', () => ({ getAlerts: vi.fn(() => []) }))
+vi.mock('../../metricsWorker', () => ({
+  getAlerts: vi.fn(() => []),
+  getHistoryAll: vi.fn(() => ({}))
+}))
 vi.mock('../../store/sqlserver/knowledgeRepository', () => ({
   searchFts: vi.fn(async () => []),
   semanticSearch: vi.fn(async () => [
@@ -25,7 +28,29 @@ vi.mock('../../store/sqlserver/knowledgeRepository', () => ({
   ]),
   warmupEmbedder: vi.fn(async () => {})
 }))
+vi.mock('../../store/sqlserver/settingsRepository', () => ({
+  getRawSetting: vi.fn(async () => null)
+}))
+vi.mock('../actionTools', () => ({ buildServerActionTools: vi.fn(() => []) }))
+vi.mock('../telemetry/telemetryRetrieval', () => ({
+  // match semplice per nome host, sufficiente per i test di scope
+  matchServers: (q: string, servers: { host: string }[]) =>
+    servers.filter((s) => q.toLowerCase().includes(s.host.split('.')[0].toLowerCase())),
+  retrieveTelemetry: vi.fn(async (question: string) => ({
+    block: /ieri|yesterday/i.test(question)
+      ? '[2026-11-11 14:00–15:00] prod01 — blocking up to 6 sessions ⚠ ANOMALIES: blocking'
+      : '',
+    display: 'mock telemetry',
+    temporal: /ieri|yesterday/i.test(question),
+    windowDigests: 1,
+    anomalous: 1,
+    precedents: []
+  }))
+}))
 import { langGraphAsk, langGraphStream, abortActiveStream } from '../langGraphAgent'
+import * as serverStore from '../../store/sqlserver/serverRepository'
+import * as metricsRepository from '../../store/sqlserver/metricsRepository'
+import { buildServerActionTools } from '../actionTools'
 import type { AiStreamEvent } from '../../ipc/types'
 
 beforeEach(() => {
@@ -66,7 +91,9 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    const toolNames = events.filter((e) => e.type === 'tool_start').map((e) => (e as { type: 'tool_start'; name: string }).name)
+    const toolNames = events
+      .filter((e) => e.type === 'tool_start')
+      .map((e) => (e as { type: 'tool_start'; name: string }).name)
     expect(toolNames).toContain('get_server_metrics')
     expect(toolNames).toContain('get_recent_alerts')
     expect(toolNames).toContain('knowledge_retrieval')
@@ -82,6 +109,106 @@ describe('langGraphStream', () => {
     expect(systemPrompt).toContain('Mock Semantic')
   })
 
+  it('injects <<TELEMETRY_HISTORY>> for temporal questions and calls the telemetry tool', async () => {
+    const events: AiStreamEvent[] = []
+    await langGraphStream('perché ieri era lento?', [], (e) => events.push(e))
+
+    const toolNames = events
+      .filter((e) => e.type === 'tool_start')
+      .map((e) => (e as { name: string }).name)
+    expect(toolNames).toContain('telemetry_history')
+    const systemPrompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+    expect(systemPrompt).toContain('<<TELEMETRY_HISTORY>>')
+    expect(systemPrompt).toContain('blocking up to 6 sessions')
+    // blocco temporale vicino alla fine: dopo SERVER_METRICS/RECENT_ALERTS se presenti
+    expect(systemPrompt.indexOf('<<TELEMETRY_HISTORY>>')).toBeGreaterThan(
+      systemPrompt.indexOf('Context:')
+    )
+  })
+
+  it('omits <<TELEMETRY_HISTORY>> when the retriever has nothing', async () => {
+    await langGraphStream('show blocking sessions', [], () => {})
+    const systemPrompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+    expect(systemPrompt).not.toContain('<<TELEMETRY_HISTORY>>')
+  })
+
+  describe('scoped context (prompt size)', () => {
+    const mkServer = (i: number) => ({ id: `id-${i}`, host: `srv${i}.corp`, port: 1433 })
+    const mkSnap = (cpu: number, blocked = 0) => ({
+      collectedAt: new Date(),
+      instanceInfo: { cpuUsagePercent: cpu, memoryUsedMb: 1, memoryTargetMb: 2 },
+      activeSessions: Array.from({ length: blocked }, () => ({ blockingSessionId: 1 })),
+      databases: [],
+      topQueries: [
+        {
+          queryText: 'SELECT heavy FROM t',
+          executionCount: 5,
+          totalElapsedTimeMs: 999,
+          avgCpuTimeMs: 10
+        }
+      ]
+    })
+
+    beforeEach(() => {
+      const servers = Array.from({ length: 8 }, (_, i) => mkServer(i))
+      vi.mocked(serverStore.getAllStripped).mockReturnValue(servers as never)
+      const bulk: Record<string, unknown[]> = {}
+      servers.forEach((s, i) => (bulk[s.id] = [mkSnap(i === 3 ? 95 : 10, i === 5 ? 4 : 0)]))
+      vi.mocked(metricsRepository.findLastNBulk).mockResolvedValue(bulk as never)
+    })
+
+    afterEach(() => {
+      vi.mocked(serverStore.getAllStripped).mockReturnValue([])
+      vi.mocked(metricsRepository.findLastNBulk).mockResolvedValue({})
+    })
+
+    it('fleet-wide: lists only servers with issues plus a summary, in one storage read', async () => {
+      await langGraphStream('show blocking sessions', [], () => {})
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).toContain('srv3.corp:1433')
+      expect(prompt).toContain('srv5.corp:1433')
+      expect(prompt).not.toContain('srv1.corp:1433')
+      expect(prompt).toContain('6 healthy (not listed)')
+      // metrics + slow queries share a single read
+      expect(metricsRepository.findLastNBulk).toHaveBeenCalledTimes(1)
+    })
+
+    it('skips SLOW_QUERIES for non-performance questions', async () => {
+      await langGraphStream('show blocking sessions', [], () => {})
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).not.toContain('<<SLOW_QUERIES>>')
+    })
+
+    it('withholds fix tools when the question names a server other than the selected one', async () => {
+      await langGraphStream('perché srv2 è lento?', [], () => {}, { targetServerId: 'id-1' })
+      expect(buildServerActionTools).not.toHaveBeenCalled()
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).toContain('Remediation tools are NOT available')
+      expect(mockProviderStream.mock.calls[0][0].tools).toEqual([])
+    })
+
+    it('keeps fix tools when the question is about the selected server', async () => {
+      await langGraphStream('perché srv2 è lento?', [], () => {}, { targetServerId: 'id-2' })
+      expect(buildServerActionTools).toHaveBeenCalledWith('id-2', expect.any(Function))
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).not.toContain('Remediation tools are NOT available')
+    })
+
+    it('keeps fix tools when the question names no server', async () => {
+      await langGraphStream('show blocking sessions', [], () => {}, { targetServerId: 'id-1' })
+      expect(buildServerActionTools).toHaveBeenCalledWith('id-1', expect.any(Function))
+    })
+
+    it('includes SLOW_QUERIES for performance questions, scoped to the named server', async () => {
+      await langGraphStream('perché srv2 è lento?', [], () => {})
+      const prompt = mockProviderStream.mock.calls[0][0].systemPrompt as string
+      expect(prompt).toContain('<<SLOW_QUERIES>>')
+      expect(prompt).toContain('srv2.corp:1433')
+      expect(prompt).not.toContain('srv3.corp:1433')
+      expect(metricsRepository.findLastNBulk).toHaveBeenCalledWith(['id-2'], 1)
+    })
+  })
+
   it('emits error event when LLM stream throws', async () => {
     mockProviderStream.mockImplementation(async () => {
       throw new Error('Provider down')
@@ -90,7 +217,10 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    expect(events.find((e) => e.type === 'error')).toMatchObject({ type: 'error', message: 'Provider down' })
+    expect(events.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      message: 'Provider down'
+    })
   })
 
   it('stops emitting tokens once abortActiveStream() is called mid-stream', async () => {
@@ -105,7 +235,9 @@ describe('langGraphStream', () => {
     const events: AiStreamEvent[] = []
     await langGraphStream('test', [], (e) => events.push(e))
 
-    const tokens = events.filter((e) => e.type === 'token').map((e) => (e as { type: 'token'; text: string }).text)
+    const tokens = events
+      .filter((e) => e.type === 'token')
+      .map((e) => (e as { type: 'token'; text: string }).text)
     // 'before' may or may not arrive depending on tool ordering; 'after' must not.
     expect(tokens).not.toContain('after')
   })

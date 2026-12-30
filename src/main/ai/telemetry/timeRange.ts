@@ -32,6 +32,13 @@ function atHour(day: Date, h: number, m = 0): Date {
   return x
 }
 
+/** Mezzanotte locale spostata di n giorni di calendario (regge il cambio d'ora). */
+function addDays(day: Date, n: number): Date {
+  const x = new Date(day)
+  x.setDate(x.getDate() + n)
+  return x
+}
+
 function minDate(a: Date, b: Date): Date {
   return a.getTime() <= b.getTime() ? a : b
 }
@@ -73,7 +80,14 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
   const today = startOfDay(now)
   const yesterday = new Date(today.getTime() - DAY)
   const mentionsYesterday = /\b(ieri|yesterday)\b/.test(q)
-  const refDay = mentionsYesterday ? yesterday : today
+  // "3 giorni fa", "a day ago" → giorno di calendario
+  const daysAgo = q.match(
+    /\b(\d+|un|una|uno|due|tre|quattro|cinque|sei|one|two|three|four|five|six|an|a)\s+(?:giorno|giorni|days?)\s+(?:fa|ago)\b/
+  )
+  const daysBack = daysAgo ? toNum(daysAgo[1]) : null
+  const agoDay = daysBack ? addDays(today, -daysBack) : null
+  const agoLabel = daysBack === 1 ? 'yesterday' : `${daysBack} days ago`
+  const refDay = agoDay ?? (mentionsYesterday ? yesterday : today)
 
   // "alle 15", "alle 15:30", "verso le 9", "at 3pm", "at 15:00", "around 14"
   const at =
@@ -88,14 +102,14 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
     if (h <= 23 && m <= 59) {
       let center = atHour(refDay, h, m)
       // "alle 15" detto alle 10 senza "ieri" → le 15 di ieri
-      if (!mentionsYesterday && center.getTime() > now.getTime()) {
+      if (!agoDay && !mentionsYesterday && center.getTime() > now.getTime()) {
         center = new Date(center.getTime() - DAY)
       }
       return {
         from: new Date(center.getTime() - HOUR),
         to: minDate(new Date(center.getTime() + HOUR), now),
-        label: `around ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}${
-          center.getTime() < today.getTime() ? ' yesterday' : ' today'
+        label: `around ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${
+          agoDay ? agoLabel : center.getTime() < today.getTime() ? 'yesterday' : 'today'
         }`
       }
     }
@@ -144,6 +158,10 @@ export function parseTimeRange(question: string, now: Date = new Date()): TimeRa
     )
   ) {
     return { from: new Date(now.getTime() - 7 * DAY), to: now, label: 'last 7 days' }
+  }
+
+  if (agoDay) {
+    return { from: agoDay, to: addDays(agoDay, 1), label: agoLabel }
   }
 
   // Parti del giorno

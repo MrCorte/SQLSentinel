@@ -77,3 +77,57 @@ describe('asksForHistory', () => {
     expect(asksForHistory('show me blocking sessions')).toBe(false)
   })
 })
+
+describe('parseTimeRange: giorni fa', () => {
+  const range = (q: string, now: Date = NOW): [number, number] => {
+    const r = parseTimeRange(q, now)!
+    expect(r).not.toBeNull()
+    return [r.from.getTime(), r.to.getTime()]
+  }
+
+  it('parses "3 giorni fa" / "3 days ago" as that whole day', () => {
+    for (const q of ['cosa è successo 3 giorni fa?', 'what happened 3 days ago?']) {
+      expect(range(q)).toEqual([at(9, 0), at(10, 0)])
+      expect(parseTimeRange(q, NOW)!.label).not.toMatch(/today|yesterday/)
+    }
+  })
+
+  it('parses number words', () => {
+    for (const q of ['due giorni fa', 'two days ago']) {
+      expect(range(q)).toEqual([at(10, 0), at(11, 0)])
+    }
+  })
+
+  it('treats "un giorno fa" / "a day ago" like "ieri"', () => {
+    for (const q of ['un giorno fa', 'a day ago']) {
+      expect(range(q)).toEqual([at(11, 0), at(12, 0)])
+      expect(parseTimeRange(q, NOW)!.label).toBe('yesterday')
+    }
+  })
+
+  it('applies the hour to the day referred to', () => {
+    for (const q of ['3 giorni fa alle 15', '3 days ago at 3pm']) {
+      expect(range(q)).toEqual([at(9, 14), at(9, 16)])
+      expect(parseTimeRange(q, NOW)!.label).not.toMatch(/today|yesterday/)
+    }
+  })
+
+  it('goes from midnight to midnight across DST changes', () => {
+    const tz = process.env.TZ
+    process.env.TZ = 'Europe/Rome'
+    try {
+      // Ora solare dal 25/10/2026, ora legale dal 29/03/2026
+      expect(range('2 giorni fa', new Date(2026, 9, 27, 10, 30))).toEqual([
+        new Date(2026, 9, 25).getTime(),
+        new Date(2026, 9, 26).getTime()
+      ])
+      expect(range('2 days ago', new Date(2026, 2, 31, 10, 30))).toEqual([
+        new Date(2026, 2, 29).getTime(),
+        new Date(2026, 2, 30).getTime()
+      ])
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
+})

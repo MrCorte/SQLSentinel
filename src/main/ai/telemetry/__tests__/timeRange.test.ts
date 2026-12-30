@@ -150,4 +150,24 @@ describe('parseTimeRange: "N giorni fa"', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  // In questi fusi l'ora legale scatta a mezzanotte: le 00:00 di quel giorno non esistono.
+  it.each([
+    // il 24/04/2026 comincia alle 01:00
+    ['Africa/Cairo', '3 giorni fa', [3, 24], [3, 21], [3, 22]],
+    ['Africa/Cairo', 'un giorno fa', [3, 25], [3, 24], [3, 25]],
+    ['Africa/Cairo', '2 days ago', [3, 26], [3, 24], [3, 25]],
+    // il 06/09/2026 comincia alle 01:00
+    ['America/Santiago', '3 giorni fa', [8, 6], [8, 3], [8, 4]],
+    ['America/Santiago', 'a day ago', [8, 7], [8, 6], [8, 7]]
+  ])('spans local midnight to midnight in %s: "%s"', (tz, q, today, from, to) => {
+    vi.stubEnv('TZ', tz)
+    try {
+      const day = ([month, date]: number[]): Date => new Date(2026, month, date)
+      const r = parseTimeRange(q, new Date(2026, today[0], today[1], 10, 30))!
+      expect([r.from, r.to]).toEqual([day(from), day(to)])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

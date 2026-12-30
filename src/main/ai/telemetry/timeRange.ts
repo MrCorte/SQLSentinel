@@ -125,6 +125,8 @@ function parseDaysAgo(q: string, now: Date): TimeRange | null {
   // Aritmetica di calendario: con l'ora legale un giorno non dura sempre 24 ore.
   const day = startOfDay(now)
   day.setDate(day.getDate() - n)
+  // setDate conserva l'ora: 01:00 se oggi la mezzanotte non esiste.
+  day.setHours(0, 0, 0, 0)
   const label = n === 1 ? 'yesterday' : `${n} days ago`
 
   // In "around 2 hours ago" il 2 conta ore: è un altro periodo, non un orario.
@@ -139,6 +141,7 @@ function parseDaysAgo(q: string, now: Date): TimeRange | null {
   }
   const next = new Date(day)
   next.setDate(next.getDate() + 1)
+  next.setHours(0, 0, 0, 0)
   return { from: day, to: next, label }
 }
 

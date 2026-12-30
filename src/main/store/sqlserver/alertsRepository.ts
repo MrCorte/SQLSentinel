@@ -58,7 +58,7 @@ export async function insert(a: Alert): Promise<void> {
     .input('server_id', sql.NVarChar(260), a.serverId)
     .input('category', sql.NVarChar(50), a.category)
     .input('severity', sql.NVarChar(20), a.severity)
-    .input('message', sql.NVarChar(2000), a.message)
+    .input('message', sql.NVarChar(sql.MAX), a.message)
     .input('suggestion', sql.NVarChar(sql.MAX), a.suggestion ?? null)
     .input('dedup_tag', sql.NVarChar(100), a.dedupTag ?? null)
     .input('detected_at', sql.DateTime2, a.detectedAt)

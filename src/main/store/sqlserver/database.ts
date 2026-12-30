@@ -777,6 +777,13 @@ const MIGRATIONS: Migration[] = [
           IF @@ROWCOUNT < 50000 SET @done = 1;
         END';
     `
+  },
+  {
+    id: 7,
+    description: 'Widen alerts.message to NVARCHAR(MAX)',
+    // Al riavvio gli elementi già noti di un allarme aperto si leggono dal suo
+    // testo: con elenchi lunghi 2000 caratteri non bastano.
+    sql: `ALTER TABLE dbo.alerts ALTER COLUMN message NVARCHAR(MAX) NOT NULL`
   }
 ]
 

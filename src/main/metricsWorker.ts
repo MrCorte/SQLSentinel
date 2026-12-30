@@ -100,6 +100,9 @@ let alertCounter = 0
 // for alerts with acknowledgedAt === null. Prevents the previous O(N) .some()
 // scan inside the hot processAlerts() path.
 const openAlertKeys = new Map<string, string>()
+// Per gli allarmi che elencano elementi: gli elementi colpiti nell'ultimo poll
+// con dati validi, per chiave di dedup.
+const knownElements = new Map<string, Set<string>>()
 // Hard cap: with 200 servers × 5 categories × 2 severities = 2000 possible
 // open alerts, but in practice a healthy fleet stays under 50. The cap exists
 // for runaway scenarios (e.g. flapping fleet during an incident) so the
@@ -398,7 +401,19 @@ function buildShrinkSuggestion(
     .join(', ')}`
 }
 
-function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
+/** Elemento elencato da un allarme: `id` lo identifica, `label` è come compare nel testo. */
+interface AlertElement {
+  id: string
+  label: string
+}
+
+const named = (label: string): AlertElement => ({ id: label, label })
+
+function evaluateAlerts(
+  sid: string,
+  metrics: ServerMetrics,
+  elementsByKey: Map<string, AlertElement[]>
+): Alert[] {
   const alerts: Alert[] = []
   const now = new Date()
 
@@ -437,15 +452,21 @@ function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
     alerts.push(make('blocking_sessions', severity, `${blocked.length} blocking session(s)`))
   }
 
+  function pushListed(alert: Alert, elements: AlertElement[]): void {
+    alerts.push(alert)
+    elementsByKey.set(alertKey(alert), elements)
+  }
+
   // Database offline
   const offlineDBs = metrics.databases.filter((d) => d.stateDesc === 'OFFLINE')
   if (offlineDBs.length > 0) {
-    alerts.push(
+    pushListed(
       make(
         'database_offline',
         'CRITICAL',
         `DB offline: ${offlineDBs.map((d) => d.name).join(', ')}`
-      )
+      ),
+      offlineDBs.map((d) => named(d.name))
     )
   }
 
@@ -456,8 +477,9 @@ function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
     .filter((b) => !b.lastFullBackup || Date.now() - new Date(b.lastFullBackup).getTime() > MS_24H)
     .map((b) => b.databaseName)
   if (overdueDBs.length > 0) {
-    alerts.push(
-      make('backup_overdue', 'WARNING', `Full backup overdue/missing: ${overdueDBs.join(', ')}`)
+    pushListed(
+      make('backup_overdue', 'WARNING', `Full backup overdue/missing: ${overdueDBs.join(', ')}`),
+      overdueDBs.map(named)
     )
   }
 
@@ -471,28 +493,30 @@ function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
     const desc = criticalVolumes
       .map((v) => `${v.volume_mount_point} (${v.free_pct.toFixed(1)}% free)`)
       .join(', ')
-    alerts.push(
+    pushListed(
       make(
         'disk_space_low',
         'CRITICAL',
         `Volume space critical: ${desc}`,
         buildShrinkSuggestion(criticalVolumes, databaseFiles),
         'volume'
-      )
+      ),
+      criticalVolumes.map((v) => named(v.volume_mount_point))
     )
   }
   if (warnVolumes.length > 0) {
     const desc = warnVolumes
       .map((v) => `${v.volume_mount_point} (${v.free_pct.toFixed(1)}% free)`)
       .join(', ')
-    alerts.push(
+    pushListed(
       make(
         'disk_space_low',
         'WARNING',
         `Volume space running low: ${desc}`,
         buildShrinkSuggestion(warnVolumes, databaseFiles),
         'volume'
-      )
+      ),
+      warnVolumes.map((v) => named(v.volume_mount_point))
     )
   }
 
@@ -507,8 +531,12 @@ function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
     const desc = noGrowthLowSpace
       .map((f) => `${f.database_name} (${f.type_desc}): ${f.free_mb.toFixed(0)} MB free`)
       .join(', ')
-    alerts.push(
-      make('disk_space_low', 'WARNING', `Autogrowth disabled: ${desc}`, undefined, 'autogrowth')
+    pushListed(
+      make('disk_space_low', 'WARNING', `Autogrowth disabled: ${desc}`, undefined, 'autogrowth'),
+      noGrowthLowSpace.map((f) => ({
+        id: `${f.database_name}/${f.file_name}`,
+        label: `${f.database_name} (${f.type_desc})`
+      }))
     )
   }
 
@@ -519,6 +547,35 @@ function evaluateAlerts(sid: string, metrics: ServerMetrics): Alert[] {
  * (e.g. low-volume vs autogrowth) don't suppress each other. */
 function alertKey(a: Alert): string {
   return `${a.serverId}:${a.category}:${a.severity}:${a.dedupTag ?? ''}`
+}
+
+/**
+ * True se ogni elemento compare già nel testo dell'allarme: serve per quelli
+ * ricaricati dallo storage. Percentuali e MB non contano; le voci uguali (due
+ * file dello stesso database e tipo) vanno contate una per una.
+ */
+function allListedIn(message: string, elements: AlertElement[]): boolean {
+  const list = message
+    .slice(message.indexOf(': ') + 2)
+    .replace(/( \([\d.]+% free\)|: -?\d+ MB free)(?=, |$)/g, '')
+  let rest = `, ${list}, `
+  // Prima le etichette lunghe: un nome può contenere ", " e il nome di un altro.
+  return [...elements]
+    .sort((a, b) => b.label.length - a.label.length)
+    .every(({ label }) => {
+      const token = `, ${label}, `
+      if (!rest.includes(token)) return false
+      rest = rest.replace(token, ', ')
+      return true
+    })
+}
+
+/** True se l'allarme aperto va sostituito perché c'è almeno un elemento nuovo. */
+function hasNewElement(key: string, openId: string, elements: AlertElement[]): boolean {
+  const known = knownElements.get(key)
+  if (known) return elements.some((e) => !known.has(e.id))
+  const open = storedAlerts.find((a) => a.id === openId)
+  return open !== undefined && !allListedIn(open.message, elements)
 }
 
 /**
@@ -545,7 +602,8 @@ function canAutoResolve(category: string, dedupTag: string, metrics: ServerMetri
 }
 
 function processAlerts(sid: string, metrics: ServerMetrics): void {
-  const candidates = evaluateAlerts(sid, metrics)
+  const elementsByKey = new Map<string, AlertElement[]>()
+  const candidates = evaluateAlerts(sid, metrics, elementsByKey)
 
   // Auto-resolve: open alerts for THIS server whose condition no longer holds.
   // Without this the dedup key lived until manual acknowledge, so a condition
@@ -561,6 +619,16 @@ function processAlerts(sid: string, metrics: ServerMetrics): void {
     if (!canAutoResolve(category, dedupTag, metrics)) continue
     openAlertKeys.delete(key)
     resolvedIds.push(id)
+  }
+  // Un elemento nuovo sostituisce l'allarme aperto: il vecchio risulta risolto
+  // e il candidato con l'elenco completo viene emesso qui sotto.
+  for (const [key, elements] of elementsByKey) {
+    const openId = openAlertKeys.get(key)
+    if (openId !== undefined && hasNewElement(key, openId, elements)) {
+      openAlertKeys.delete(key)
+      resolvedIds.push(openId)
+    }
+    knownElements.set(key, new Set(elements.map((e) => e.id)))
   }
   if (resolvedIds.length > 0) {
     const now = new Date()
@@ -1148,6 +1216,7 @@ export function __resetForTests(): void {
   flushInProgress = false
   storedAlerts = []
   openAlertKeys.clear()
+  knownElements.clear()
   alertsHydrated = false
   alertCounter = 0
   lastAlertPruneAt = 0

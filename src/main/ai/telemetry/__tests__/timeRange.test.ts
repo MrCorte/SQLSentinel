@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { parseTimeRange, asksForHistory } from '../timeRange'
 
 // Mercoledì 12/11/2026 ore 10:30 locali
@@ -75,5 +75,73 @@ describe('asksForHistory', () => {
     expect(asksForHistory('è già successo questo blocking?')).toBe(true)
     expect(asksForHistory('has this happened before?')).toBe(true)
     expect(asksForHistory('show me blocking sessions')).toBe(false)
+  })
+})
+
+describe('parseTimeRange: "N giorni fa"', () => {
+  const check = (q: string, from: number, to: number): void => {
+    const r = parseTimeRange(q, NOW)
+    expect(r, q).not.toBeNull()
+    expect([r!.from.getTime(), r!.to.getTime()], q).toEqual([from, to])
+  }
+
+  it('returns the whole calendar day', () => {
+    for (const q of ['cosa è successo 3 giorni fa?', 'what happened 3 days ago?']) {
+      check(q, at(9, 0), at(10, 0))
+    }
+    for (const q of ['due giorni fa', 'two days ago']) check(q, at(10, 0), at(11, 0))
+    for (const q of ['un giorno fa', 'a day ago']) check(q, at(11, 0), at(12, 0))
+  })
+
+  it('applies a time of day to that day', () => {
+    for (const q of ['3 giorni fa alle 15', '3 days ago at 3pm', 'alle 15, 3 giorni fa']) {
+      check(q, at(9, 14), at(9, 16))
+    }
+    check('alle 9 di 3 giorni fa', at(9, 8), at(9, 10))
+  })
+
+  it('wins when cited before another period', () => {
+    check('cosa è successo 3 giorni fa? oggi va bene', at(9, 0), at(10, 0))
+    check('3 giorni fa su PROD01 alle 15? oggi va bene', at(9, 14), at(9, 16))
+    check('3 giorni fa era lento, nelle ultime 3 ore no', at(9, 0), at(10, 0))
+    check('3 days ago it was slow, not 2 hours ago', at(9, 0), at(10, 0))
+  })
+
+  it('is ignored when another period is cited first', () => {
+    check('why was PROD01 slow overnight? 2 days ago it was fine', at(11, 22), at(12, 7))
+    check('perché PROD01 è lento stanotte? 2 giorni fa andava bene', at(11, 22), at(12, 7))
+    check('ieri alle 15 PROD01 era lento, 3 giorni fa no', at(11, 14), at(11, 16))
+    check('oggi alle 9 PROD01 era lento, 3 giorni fa no', at(12, 8), at(12, 10))
+    const hours = parseTimeRange('2 ore fa era lento, 3 giorni fa no', NOW)!
+    expect(hours).toEqual(parseTimeRange('2 ore fa era lento', NOW))
+    const days = parseTimeRange('negli ultimi 3 giorni, non 5 giorni fa', NOW)!
+    expect(days).toEqual(parseTimeRange('negli ultimi 3 giorni', NOW))
+  })
+
+  it('does not read the number of days as a time of day', () => {
+    check('what happened around 3 days ago?', at(9, 0), at(10, 0))
+    check('around 3 days ago, at 3pm', at(9, 14), at(9, 16))
+  })
+
+  it('labels the right day', () => {
+    for (const q of ['3 giorni fa', '3 days ago at 3pm']) {
+      const { label } = parseTimeRange(q, NOW)!
+      expect(label).toContain('3 days ago')
+      expect(label).not.toMatch(/today|yesterday/)
+    }
+    expect(parseTimeRange('a day ago', NOW)!.label).toBe('yesterday')
+  })
+
+  it('spans local midnight to midnight across a DST change', () => {
+    vi.stubEnv('TZ', 'Europe/Rome')
+    try {
+      // il 29/03/2026 dura 23 ore
+      const r = parseTimeRange('2 giorni fa', new Date(2026, 2, 31, 10, 30))!
+      expect(r.from.getTime()).toBe(new Date(2026, 2, 29).getTime())
+      expect(r.to.getTime()).toBe(new Date(2026, 2, 30).getTime())
+      expect(r.to.getTime() - r.from.getTime()).toBe(23 * 3_600_000)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

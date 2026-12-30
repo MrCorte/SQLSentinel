@@ -18,15 +18,20 @@ class Refused(Exception):
         self.reason, self.detail = reason, detail
 
 
-def _check_file(root, cfg, changed, name):
-    if not name:
-        raise FactoryError("serve il file di test o di misura (--file)")
+def check_name(cfg, name):
     name = name.replace("\\", "/")
     pure = PurePosixPath(name)
     if name.startswith("-") or pure.is_absolute() or ".." in pure.parts:
         raise FactoryError(f"percorso non valido: {name}")
     if not common.matches(name, cfg.cartelle_test):
         raise FactoryError(f"{name} non è in una cartella di test")
+    return name
+
+
+def _check_file(root, cfg, changed, name):
+    if not name:
+        raise FactoryError("serve il file di test o di misura (--file)")
+    name = check_name(cfg, name)
     if name not in {c.path for c in changed} or not (Path(root) / name).is_file():
         raise FactoryError(f"{name} non è stato aggiunto o modificato in questo ramo")
     return name
@@ -43,20 +48,20 @@ def _old_code(root, cfg, base, changed):
                      if common.matches(c.path, cfg.cartelle_test) and (Path(root) / c.path).exists()]
             head = git("rev-parse", "HEAD", cwd=root)
             git("--literal-pathspecs", "checkout", head, "--", *tests, cwd=old)
-            _prepare(cfg, old)
+            prepare(cfg, old)
             yield old
         finally:
             git("worktree", "remove", "--force", str(old), cwd=root)
 
 
-def _prepare(cfg, path):
+def prepare(cfg, path):
     if cfg.prepara:
         code, output = common.run_shell(cfg.prepara, path, cfg.attesa)
         if code:
             raise FactoryError(f"prepara è fallito (codice {code}):\n{common.tail(output)}")
 
 
-def _run(cfg, command, path):
+def execute(cfg, command, path):
     code, output = common.run_shell(command, path, cfg.attesa)
     if code == common.TIMEOUT:
         raise Refused("tempo scaduto durante la prova", common.tail(output))
@@ -65,7 +70,7 @@ def _run(cfg, command, path):
 
 def _checks(root, cfg):
     for command in cfg.controlli:
-        code, output = _run(cfg, command, root)
+        code, output = execute(cfg, command, root)
         if code:
             raise Refused(f"i controlli del progetto falliscono: {command}", common.tail(output))
 
@@ -73,19 +78,19 @@ def _checks(root, cfg):
 def _red_green(root, cfg, base, changed, name):
     command = common.with_file(cfg.test_uno, name)
     with _old_code(root, cfg, base, changed) as old:
-        before, before_output = _run(cfg, command, old)
+        before, before_output = execute(cfg, command, old)
     if before == 0:
         raise Refused("il test passa anche senza la modifica", common.tail(before_output))
-    _prepare(cfg, root)
-    after, after_output = _run(cfg, command, root)
+    prepare(cfg, root)
+    after, after_output = execute(cfg, command, root)
     if after:
         raise Refused("il test fallisce ancora", common.tail(after_output))
     _checks(root, cfg)
     return {"prima": common.tail(before_output), "dopo": common.tail(after_output)}
 
 
-def _measure(cfg, command, path):
-    code, output = _run(cfg, command, path)
+def measure(cfg, command, path):
+    code, output = execute(cfg, command, path)
     try:
         value = float(output.strip().splitlines()[-1])
     except (IndexError, ValueError):
@@ -100,9 +105,9 @@ def _faster(root, cfg, base, changed, name):
         raise FactoryError("factory.toml: manca misura, necessaria per i lavori sulle prestazioni")
     command = common.with_file(cfg.misura, name)
     with _old_code(root, cfg, base, changed) as old:
-        _prepare(cfg, root)
+        prepare(cfg, root)
         # Alternate: un rallentamento passeggero del computer pesa su entrambe.
-        pairs = [(_measure(cfg, command, old), _measure(cfg, command, root)) for _ in range(cfg.ripetizioni)]
+        pairs = [(measure(cfg, command, old), measure(cfg, command, root)) for _ in range(cfg.ripetizioni)]
     before, after = (statistics.median(column) for column in zip(*pairs))
     gain = round((before - after) / before * 100, 1)
     if gain < cfg.miglioramento_minimo:
@@ -120,7 +125,7 @@ def _judge(root, cfg, base, changed, kind, name):
     if kind == "riordino":
         if tests := [c.path for c in changed if common.matches(c.path, cfg.cartelle_test)]:
             raise Refused("un riordino non può cambiare i test", "\n".join(tests))
-        _prepare(cfg, root)
+        prepare(cfg, root)
         _checks(root, cfg)
         return {}
     name = _check_file(root, cfg, changed, name)

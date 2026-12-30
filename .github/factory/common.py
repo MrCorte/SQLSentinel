@@ -2,6 +2,7 @@
 import fnmatch
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -42,6 +43,8 @@ class Config:
     merge_automatico: str = "tutti"
     controlli_ci: list = field(default_factory=list)
     attesa: int = 1800
+    container_domini: list = field(default_factory=list)
+    container_pacchetti: list = field(default_factory=list)
 
 
 @dataclass
@@ -79,6 +82,11 @@ def parse_config(text):
         raise FactoryError("factory.toml: test_uno e misura devono contenere {file}")
     if not cfg.controlli or not cfg.cartelle_test:
         raise FactoryError("factory.toml: controlli e cartelle_test non possono essere vuoti")
+    # Finiscono nella costruzione del container: solo nomi interi, niente caratteri speciali.
+    if bad := [d for d in cfg.container_domini if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+", d)]:
+        raise FactoryError(f"factory.toml: container_domini vuole nomi interi, senza * né https://: {', '.join(bad)}")
+    if bad := [p for p in cfg.container_pacchetti if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", p)]:
+        raise FactoryError(f"factory.toml: container_pacchetti non validi: {', '.join(bad)}")
     if cfg.merge_automatico not in AUTO:
         raise FactoryError(f"factory.toml: merge_automatico deve essere uno tra {', '.join(AUTO)}")
     return cfg
@@ -181,6 +189,7 @@ def is_doc(path):
 
 
 def tail(text, lines=20):
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)  # i colori del terminale sono illeggibili nella scheda
     return "\n".join(text.strip().splitlines()[-lines:])
 
 

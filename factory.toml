@@ -9,7 +9,8 @@ cartelle_test = ["src/*__tests__/*", "src/*.test.ts", "src/*.test.tsx"]
 rischio_alto = [
   "src/", "build/", "docker/", "scripts/", "resources/", "knowledge-pipeline/",
   "electron*", "dev-app-update.yml", "docker-compose.yml",
-  "tsconfig*.json", "vitest.config.ts", "eslint.config.mjs", ".gitignore",
+  "tsconfig*.json", "vitest.config.ts", "eslint.config.mjs", ".*", "img/",
 ]
-merge_automatico = "medio"
+# Solo la documentazione entra da sola. Un file dimenticato nell'elenco qui sopra aspetta comunque una persona.
+merge_automatico = "basso"
 controlli_ci = ["verify", "revisione"]

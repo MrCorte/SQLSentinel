@@ -17,6 +17,7 @@ from common import FactoryError, git
 
 CONTEXT = "revisione"
 MAX_DIFF = 300_000
+MAX_TREE = 300_000_000
 MINUTES = 15
 SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 NOTE = {"type": "object", "additionalProperties": False, "required": ["file", "riga", "problema"],
@@ -72,6 +73,10 @@ def read_diff(root, base, sha, limit):
 
 def _export(root, sha, target):
     """Il codice della PR come semplici file."""
+    # Un file binario enorme occupa una riga nella modifica, ma tutto il suo peso qui.
+    sizes = [line.split()[3] for line in git("ls-tree", "-r", "-l", sha, cwd=root).splitlines()]
+    if sum(int(size) for size in sizes if size.isdigit()) > MAX_TREE:
+        raise FactoryError("progetto troppo grande per essere riletto")
     data = subprocess.run(["git", "archive", "--format=tar", sha], cwd=root, env=common.clean_env(), capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for member in archive:

@@ -118,7 +118,13 @@ function parseClock(q: string): { h: number; m: number; text: string } | null {
 function parseDaysAgo(q: string, now: Date): TimeRange | null {
   const match = DAYS_AGO.exec(q)
   if (!match) return null
-  if (OTHER_PERIODS.some((re) => re.test(q.slice(0, match.index)))) return null
+  // Posizioni sulla domanda intera: "ultimi 3 giorni fa" comincia da "ultimi",
+  // e tagliando la domanda a "3 giorni fa" non si riconoscerebbe più.
+  const startsEarlier = (re: RegExp): boolean => {
+    const i = q.search(re)
+    return i >= 0 && i < match.index
+  }
+  if (OTHER_PERIODS.some(startsEarlier)) return null
   const n = toNum(match[1])
   if (!n) return null
 

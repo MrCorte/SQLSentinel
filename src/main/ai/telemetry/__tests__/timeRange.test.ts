@@ -118,6 +118,16 @@ describe('parseTimeRange: "N giorni fa"', () => {
     expect(days).toEqual(parseTimeRange('negli ultimi 3 giorni', NOW))
   })
 
+  // "fa" qui è il verbo: "ultimi 3 giorni" comincia prima di "3 giorni fa".
+  it('is ignored when an overlapping period starts first', () => {
+    for (const q of [
+      'perché PROD01 negli ultimi 3 giorni fa timeout?',
+      'what happened in the last 3 days ago?'
+    ]) {
+      check(q, NOW.getTime() - 3 * 86_400_000, NOW.getTime())
+    }
+  })
+
   it('does not read the number of days as a time of day', () => {
     check('what happened around 3 days ago?', at(9, 0), at(10, 0))
     check('around 3 days ago, at 3pm', at(9, 14), at(9, 16))

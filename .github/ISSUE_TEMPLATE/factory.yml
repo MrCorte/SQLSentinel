@@ -1,0 +1,32 @@
+name: Lavoro per la factory
+description: Una issue, una modifica. Se scrivi "e", probabilmente sono due.
+body:
+  - type: dropdown
+    id: tipo
+    attributes:
+      label: Tipo
+      options: [bug, funzione, prestazioni, riordino, documentazione]
+    validations: {required: true}
+  - type: textarea
+    id: adesso
+    attributes:
+      label: Adesso
+      description: Cosa succede oggi, e a chi crea problemi.
+    validations: {required: true}
+  - type: textarea
+    id: voglio
+    attributes:
+      label: Voglio
+      description: Cosa deve succedere invece, con un esempio preciso.
+    validations: {required: true}
+  - type: textarea
+    id: prova
+    attributes:
+      label: Prova
+      description: Come si dimostra che è fatto.
+    validations: {required: true}
+  - type: textarea
+    id: non-toccare
+    attributes:
+      label: Non toccare
+      description: Cosa deve restare com'è.
